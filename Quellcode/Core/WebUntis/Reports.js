@@ -96,6 +96,12 @@ function reportCommand(request) {
         const target = topTarget(activeYearSelector);
         return { ...state, schoolYearX: target?.x, schoolYearY: target?.y };
     }
+    if (request.action === "openPeriods" || request.action === "nextOpenPeriods") {
+        if (documents.some(loginForm) || loginRoute) return { stage: "login" };
+        if (location.pathname.replace(/\/$/, "") !== "/open-periods") return {};
+        if (globalYear && globalYear !== String(request.targetSchoolYear)) return { stage: "wrongYear" };
+        return readOpenPeriods();
+    }
     if (request.action === 'schoolPeriods') {
         if (documents.some(loginForm)) return { stage: 'login' };
         if (location.pathname !== '/timetable/my-teacher') return {};
@@ -110,6 +116,48 @@ function reportCommand(request) {
         }
         return { periods };
     }
+
+    function readOpenPeriods() {
+        const captions = ["Datum", "Klasse", "Fach", "Abwesenheitskontrolle", "Lehrstoff"];
+        for (const table of [...document.querySelectorAll("table")].filter(visible)) {
+            const headers = [...table.querySelectorAll("thead th")].map(cell => clean(cell.innerText));
+            const [date, className, subject, attendance, content] = captions.map(caption => headers.indexOf(caption));
+            if ([date, className, subject, attendance, content].includes(-1)) continue;
+
+            const wrapper = table.closest(".ant-table-wrapper") ?? table;
+            const loadingArea = wrapper.closest(".ant-spin-nested-loading") ?? wrapper;
+            if (loadingArea.matches('[aria-busy="true"]') ||
+                loadingArea.querySelector('.ant-spin-spinning,[aria-busy="true"]')) return {};
+            const pagination = wrapper.querySelector(".ant-pagination");
+            const active = pagination?.querySelector(".ant-pagination-item-active");
+            const number = active ? Number(clean(active.innerText)) : 1;
+            const next = pagination?.querySelector(".ant-pagination-next:not(.ant-pagination-disabled) button:not([disabled])");
+            if (request.action === "nextOpenPeriods") {
+                if (!next) return {};
+                next.click();
+                return { openPeriodsAdvanced: true };
+            }
+            const resultRows = [...table.querySelectorAll("tbody tr.ant-table-row")].filter(visible);
+            if (resultRows.length === 0 && !visible(table.querySelector("tbody tr.ant-table-placeholder"))) return {};
+            if (!Number.isInteger(number) || number < 1 || resultRows.some(row => row.cells.length !== headers.length)) return {};
+
+            const hasAction = (cell, caption) => [...cell.querySelectorAll('button,a,[role="button"]')].some(control =>
+                visible(control) && clean(control.innerText || control.getAttribute("aria-label")) === caption);
+            const rows = resultRows.map(({cells}) => ({
+                dateAndTime: clean(cells[date].innerText),
+                className: clean(cells[className].innerText),
+                subject: clean(cells[subject].innerText),
+                attendanceMissing: hasAction(cells[attendance], "Prüfen"),
+                contentMissing: hasAction(cells[content], "Eingeben")
+            }));
+            const key = JSON.stringify(resultRows.map((row, i) => row.getAttribute("data-row-key") ?? rows[i]));
+            return { openPeriods: { number, key, hasNext: !!next, rows } };
+        }
+        const notice = clean(document.querySelector('main,[role="main"]')?.innerText).slice(0, 800);
+        return /keine berechtigung|zugriff verweigert|nicht berechtigt|keine zugriffsrechte/i.test(notice)
+            ? { stage: "denied" } : {};
+    }
+
     if (['lessonList', 'openLessonReport', 'lessonBack', 'prepareLessonExport', 'lessonExportFallback'].includes(request.action))
         return lessonCommand();
     const readingNotes = request.action === "absenceNotes";

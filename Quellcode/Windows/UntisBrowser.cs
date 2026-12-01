@@ -904,6 +904,21 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
             throw new InvalidOperationException("Die WebUntis-Ansicht wurde für die aktuelle Sitzung nicht geladen.");
     }
 
+    public async Task<OpenPeriod[]> OpenPeriodsAsync(int year, IProgress<string> progress, CancellationToken token)
+    {
+        loginCanceled = false;
+        try
+        {
+            await OpenReportsForYearAsync(year, progress, token);
+            progress.Report("Offene Stunden werden aus WebUntis geladen …");
+            return await ReadSupplementAsync<OpenPeriod[]>(WebUntisReports.OpenPeriods, year, token,
+                (browser, blocked) => OpenPeriodReader.ReadAsync(async (action, readToken) => blocked() ? null :
+                    await CommandAsync(action, readToken, targetSchoolYear: year, target: browser), token))
+                ?? throw new InvalidOperationException("WebUntis hat die offenen Stunden für das gewählte Schuljahr nicht vollständig geliefert.");
+        }
+        finally { HideLogin(); }
+    }
+
     private async Task InitializeAsync(CancellationToken token)
     {
         if (view != null) return;

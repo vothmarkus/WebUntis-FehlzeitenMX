@@ -6,7 +6,7 @@ using WebUntisAuswertung.Core;
 
 namespace WebUntisAuswertung;
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private static readonly StringComparer ClassComparer = StringComparer.OrdinalIgnoreCase;
     private static readonly ReportRange ShownSchoolYear = new(new DateOnly(2026, 8, 31), new DateOnly(2027, 7, 18));
@@ -116,9 +116,10 @@ internal sealed class MainForm : Form
         BuildHome();
         BuildMyClasses();
         BuildMatrix();
+        BuildOpenPeriods();
         BuildSettings();
         SetLegendVisibility();
-        tabs.TabPages.AddRange([homePage, myClassesPage, matrixPage, settingsPage]);
+        tabs.TabPages.AddRange([homePage, myClassesPage, matrixPage, openPeriodsPage, settingsPage]);
         tabs.SelectedTab = homePage;
         tabs.Visible = !settings.ProtectWithHello && !settings.StoreDataOnDevice;
         var statusStrip = new StatusStrip { SizingGrip = false, BackColor = AppTheme.Surface, ForeColor = AppTheme.Muted,
@@ -203,6 +204,8 @@ internal sealed class MainForm : Form
                 await OpenCachedHomeAsync();
             else if (tabs.SelectedTab == homePage && sessionReady && homeViews.Keys.Any(name => !loadedHome.Contains(name)))
                 await RunAsync(LoadHomeAsync);
+            else if (tabs.SelectedTab == openPeriodsPage)
+                await RefreshOpenPeriodsTabAsync();
             else if (matrixCache.IsOpen && (tabs.SelectedTab == myClassesPage || tabs.SelectedTab == matrixPage))
                 RefreshVisibleInBackground();
         };
@@ -606,6 +609,7 @@ internal sealed class MainForm : Form
             schoolYearMatrices.Clear();
             ResetHome();
             ResetMyClass();
+            ResetOpenPeriods();
             if (datesReset) ResetMatrix();
         }
         UpdateSchoolYearPeriod();
@@ -1243,6 +1247,7 @@ internal sealed class MainForm : Form
         ResetHome();
         ResetMyClass();
         ResetMatrix();
+        ResetOpenPeriods();
     }
 
     private async Task SignOutAsync(CancellationToken token, IProgress<string> progress)
@@ -1572,6 +1577,9 @@ internal sealed class MainForm : Form
             RefreshUpdateButtons();
             UpdateRememberedLoginStatus();
             ShowPageStatus();
+            if (!closing && !cancellation.IsCancellationRequested && waitingForBackground == 0 &&
+                openPeriodsRefreshPending && tabs.SelectedTab == openPeriodsPage)
+                BeginInvoke(() => { if (tabs.SelectedTab == openPeriodsPage) _ = RefreshOpenPeriodsTabAsync(); });
             if (closeAfterCancellation) Close();
             else if (waitingForBackground == 0 && !cancellation.IsCancellationRequested)
             {

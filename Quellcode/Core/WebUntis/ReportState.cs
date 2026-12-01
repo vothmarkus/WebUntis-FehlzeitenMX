@@ -64,6 +64,8 @@ internal sealed class ReportState
     public int EditorHeight { get; set; }
     public bool TimesReady { get; set; }
     public AbsenceTimeRow[] Times { get; set; } = [];
+    public OpenPeriodPage? OpenPeriods { get; set; }
+    public bool OpenPeriodsAdvanced { get; set; }
     public PeriodRow[] Periods { get; set; } = [];
     public LessonChoice[] Lessons { get; set; } = [];
     public Student[] Classes { get; set; } = [];

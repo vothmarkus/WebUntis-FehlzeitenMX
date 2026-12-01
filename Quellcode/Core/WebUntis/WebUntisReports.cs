@@ -8,6 +8,7 @@ internal static class WebUntisReports
     public const string Address = Origin + "/class-register-reports";
     public const string AbsenceTimes = Origin + "/absence-times";
     public const string Absences = Origin + "/absences";
+    public const string OpenPeriods = Origin + "/open-periods";
     public const string Timetable = Origin + "/timetable/my-teacher";
     public const string CommandName = "__fehlzeitenMxReport";
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);

@@ -432,6 +432,35 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
         return schoolPeriods[year] = parsed.Select(period => period!).ToArray();
     }
 
+    public async Task<OpenPeriod[]> OpenPeriodsAsync(IProgress<string> progress, CancellationToken token)
+    {
+        await supplements.WaitAsync(token);
+        try
+        {
+            var year = SchoolYears.StartYear(DateOnly.FromDateTime(DateTime.Today));
+            var reportPage = await OpenReportsAsync(progress, token);
+            if (reportPage.GlobalYear is { } shown && shown != year.ToString(CultureInfo.InvariantCulture))
+                await SelectYearAsync(year, token);
+
+            progress.Report("Offene Stunden werden aus WebUntis geladen …");
+            reload = true;
+            view.Go(OpenPeriods);
+            return await OpenPeriodReader.ReadAsync(ReadPageAsync, token)
+                ?? throw new InvalidOperationException("WebUntis hat die offenen Stunden für das aktuelle Schuljahr nicht vollständig geliefert.");
+
+            async Task<ReportState?> ReadPageAsync(string action, CancellationToken readToken)
+            {
+                if (view.Navigating) return new ReportState();
+                if (view.MainStatus == 401) throw new WebUntisSignInRequiredException();
+                if (view.MainStatus >= 400 || view.MainLoadFailed) return null;
+                var state = await CommandAsync(action, readToken, year: year);
+                if (state.Stage is "login" or "external") throw new WebUntisSignInRequiredException();
+                return state;
+            }
+        }
+        finally { supplements.Release(); }
+    }
+
     private async Task<ReportState?> SupplementAsync(string address, string action, ReportSelection? selection, int year,
         ReportKind kind, string? className, Func<ReportState, bool> accept, CancellationToken token, bool reusePage = false)
     {

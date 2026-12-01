@@ -7,7 +7,7 @@ namespace WebUntisAuswertung.Mobile;
 
 internal sealed partial class MatrixPage : ContentPage
 {
-    private enum Section { Classes, Matrix }
+    private enum Section { Classes, Matrix, OpenPeriods }
 
     private const string ChooseClass = "Wähle eine Klasse.";
     private const string InitialUpdate = "Für diese Klasse liegt noch kein Datenstand vor.";
@@ -125,7 +125,11 @@ internal sealed partial class MatrixPage : ContentPage
             await OpenDailyMatrixAsync();
         };
         signIn.Clicked += async (_, _) => await LoadClassesAsync();
-        reconnect.Clicked += async (_, _) => await LoadClassesAsync();
+        reconnect.Clicked += async (_, _) =>
+        {
+            if (section == Section.OpenPeriods) await LoadOpenPeriodsAsync();
+            else await LoadClassesAsync();
+        };
         SemanticProperties.SetDescription(reconnect, "Bei WebUntis anmelden");
         chooseClasses.Clicked += async (_, _) => await ShowClassSettingsAsync();
         refresh.Clicked += async (_, _) => await RefreshVisibleAsync();
@@ -214,6 +218,8 @@ internal sealed partial class MatrixPage : ContentPage
         views.Add(deck);
         views.Add(matrixCard);
         views.Add(empty);
+        BuildOpenPeriodsView(sideMargin);
+        views.Add(openPeriodsView);
         workspace.Add(views, 0, 2);
 
         footer.ColumnSpacing = 6;
@@ -458,7 +464,7 @@ internal sealed partial class MatrixPage : ContentPage
     private async Task ShowMenuAsync()
     {
         if (ControlsLocked || menuOpen || ModalVisible) return;
-        string[] actions = ["▤  Meine Klassen", "▦  Tagesmatrix", "↓  Schüler-CSV speichern …", "⚙  Einstellungen"];
+        string[] actions = ["▤  Meine Klassen", "▦  Tagesmatrix", "Offene Stunden", "↓  Schüler-CSV speichern …", "⚙  Einstellungen"];
         menuOpen = true;
         int action;
         try { action = await ChooseAsync("Fehlzeiten MX", actions); }
@@ -469,8 +475,9 @@ internal sealed partial class MatrixPage : ContentPage
         {
             case 0: await OpenSectionAsync(Section.Classes); break;
             case 1: await OpenSectionAsync(Section.Matrix); break;
-            case 2: await ExportRosterAsync(); break;
-            case 3: await ShowSettingsAsync(); break;
+            case 2: await OpenSectionAsync(Section.OpenPeriods); break;
+            case 3: await ExportRosterAsync(); break;
+            case 4: await ShowSettingsAsync(); break;
         }
     }
 
@@ -520,8 +527,12 @@ internal sealed partial class MatrixPage : ContentPage
             if (transfer == null) status.Text = "";
             UpdateControls();
         }
-        if (section == Section.Classes) await RefreshDeckAsync();
-        else await OpenDailyMatrixAsync();
+        switch (section)
+        {
+            case Section.Classes: await RefreshDeckAsync(); break;
+            case Section.Matrix: await OpenDailyMatrixAsync(); break;
+            case Section.OpenPeriods: await LoadOpenPeriodsAsync(); break;
+        }
     }
 
     private async Task ShowClassSettingsAsync()
@@ -588,7 +599,7 @@ internal sealed partial class MatrixPage : ContentPage
         if (!opened || !refreshView) return;
         if (pendingExcuses.Count > 0) _ = RefreshExcusesAsync();
         if (section == Section.Classes) await RefreshDeckAsync(force);
-        else await OpenDailyMatrixAsync(force);
+        else if (section == Section.Matrix) await OpenDailyMatrixAsync(force);
 
         async Task LoadAsync(AndroidReports service, IProgress<string> progress, CancellationToken token)
         {
@@ -600,6 +611,7 @@ internal sealed partial class MatrixPage : ContentPage
             {
                 deck.SetClasses([], CreateDeckCard);
                 matrixCard.Clear("", ChooseClass);
+                if (schoolYear != null) ResetOpenPeriods();
             }
             if (selectedRange is { } saved && (!year.Contains(saved.From) || !year.Contains(saved.To)))
                 selectedRange = null;
@@ -659,12 +671,21 @@ internal sealed partial class MatrixPage : ContentPage
         return readable;
     }
 
-    private bool CanLoadView() => schoolYear != null && (section == Section.Classes
-        ? deck.Active != null : classPicker.SelectedItem is Student);
+    private bool CanLoadView() => section switch
+    {
+        Section.OpenPeriods => true,
+        Section.Classes => schoolYear != null && deck.Active != null,
+        _ => schoolYear != null && classPicker.SelectedItem is Student
+    };
 
     private async Task RefreshVisibleAsync()
     {
         if (preloadingAbsences && !await FinishBackgroundTransferAsync()) return;
+        if (section == Section.OpenPeriods)
+        {
+            await LoadOpenPeriodsAsync();
+            return;
+        }
         if (!sessionReady)
         {
             await LoadClassesAsync(force: true);
@@ -1057,6 +1078,7 @@ internal sealed partial class MatrixPage : ContentPage
             classes = [];
             FillClassPicker();
             RebuildDeck();
+            ResetOpenPeriods();
             UpdateControls();
             var erased = await TryCacheAsync(cache.ClearAsync);
             await service.SignOutAsync();
@@ -1273,12 +1295,19 @@ internal sealed partial class MatrixPage : ContentPage
         var hasClasses = classes.Length > 0;
         var deckVisible = hasClasses && section == Section.Classes && deck.Active != null;
         var matrixVisible = hasClasses && section == Section.Matrix;
-        sectionTitle.Text = !hasClasses ? "Berufskolleg für TECHNIK Düren" :
-            section == Section.Classes ? "Meine Klassen" : "Tagesmatrix";
+        var periodsVisible = section == Section.OpenPeriods;
+        sectionTitle.Text = section switch
+        {
+            Section.OpenPeriods => "Offene Stunden",
+            _ when !hasClasses => "Berufskolleg für TECHNIK Düren",
+            Section.Classes => "Meine Klassen",
+            _ => "Tagesmatrix"
+        };
 
         deck.IsVisible = deckVisible;
         matrixCard.IsVisible = matrixVisible;
-        empty.IsVisible = !deckVisible && !matrixVisible;
+        openPeriodsView.IsVisible = periodsVisible;
+        empty.IsVisible = !deckVisible && !matrixVisible && !periodsVisible;
         emptyText.Text = restoring ? "Gespeicherte Klassen werden geöffnet …" :
             hasClasses ? "Wähle die Klassen für deinen Stapel aus." : "Melde dich bei WebUntis an, um deine Klassenliste zu laden.";
         signIn.IsVisible = !restoring && !hasClasses;
@@ -1291,12 +1320,17 @@ internal sealed partial class MatrixPage : ContentPage
         classPicker.IsEnabled = rangeButton.IsEnabled = !ControlsLocked;
         tools.IsVisible = matrixVisible;
         cancel.IsVisible = cancel.IsEnabled = VisibleTransfer;
-        reconnect.IsVisible = hasClasses && signInRequired && !VisibleTransfer;
+        reconnect.IsVisible = (hasClasses || periodsVisible) && signInRequired && !VisibleTransfer;
         ShowHeadingIfNoMatrix();
         UpdateFooter();
     }
 
-    private MatrixCard? ActiveCard => section == Section.Classes ? deck.Active?.Card : matrixCard;
+    private MatrixCard? ActiveCard => section switch
+    {
+        Section.Classes => deck.Active?.Card,
+        Section.Matrix => matrixCard,
+        _ => null
+    };
 
     private void SwipeHeading(SwipeDirection direction)
     {
