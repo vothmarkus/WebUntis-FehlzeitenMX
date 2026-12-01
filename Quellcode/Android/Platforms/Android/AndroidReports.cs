@@ -432,13 +432,12 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
         return schoolPeriods[year] = parsed.Select(period => period!).ToArray();
     }
 
-    public async Task<OpenPeriod[]> OpenPeriodsAsync(IProgress<string> progress, CancellationToken token)
+    public async Task<OpenPeriod[]> OpenPeriodsAsync(int year, IProgress<string> progress, CancellationToken token)
     {
         await supplements.WaitAsync(token);
         try
         {
-            var year = SchoolYears.StartYear(DateOnly.FromDateTime(DateTime.Today));
-            await OpenPeriodsPageAsync(year, progress, token);
+            await OpenPeriodsPageAsync(year, progress, token, allowSignIn: true);
             return await OpenPeriodReader.ReadAsync((action, readToken) => ReadOpenPeriodPageAsync(action, year, readToken), token)
                 ?? throw new InvalidOperationException("WebUntis hat die offenen Stunden für das aktuelle Schuljahr nicht vollständig geliefert.");
         }

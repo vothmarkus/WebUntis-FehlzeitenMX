@@ -139,6 +139,7 @@ internal sealed partial class MatrixPage : ContentPage
 
         root = new Grid { IsClippedToBounds = true };
         root.Add(refreshBrowser);
+        root.Add(periodBrowser);
         root.Add(workspace);
         root.Add(detailLayer);
         root.Add(browserLayer);
@@ -164,6 +165,12 @@ internal sealed partial class MatrixPage : ContentPage
             if (args.OldHandler == null) return;
             deckRefresh?.Cancel();
             refreshReports = null;
+        };
+        periodBrowser.HandlerChanging += (_, args) =>
+        {
+            if (args.OldHandler == null) return;
+            periodReports = null;
+            _ = StopOpenPeriodWorkAsync();
         };
     }
 
@@ -328,6 +335,8 @@ internal sealed partial class MatrixPage : ContentPage
         var loginChoice = -1;
         try
         {
+            if (!await RestoreOpenPeriodsAsync(token))
+                SetPeriodMessage("Gespeicherte offene Stunden oder Entwürfe konnten nicht geöffnet werden.");
             if (await cache.ReadClassesAsync(token) is { } stored)
             {
                 token.ThrowIfCancellationRequested();
@@ -372,7 +381,7 @@ internal sealed partial class MatrixPage : ContentPage
             refreshTimer.Tick += async (_, _) =>
             {
                 if (!sessionReady) await CheckSessionAsync();
-                else await RefreshDeckAsync(force: true);
+                else if (section != Section.OpenPeriods) await RefreshDeckAsync(force: true);
             };
         }
         refreshTimer.Start();
@@ -401,7 +410,8 @@ internal sealed partial class MatrixPage : ContentPage
         activeDialog?.Dismiss();
         refreshTimer?.Stop();
         absencePreloadTimer?.Stop();
-        return Task.WhenAll(transferFinished?.Task ?? Task.CompletedTask, deckRefreshFinished?.Task ?? Task.CompletedTask);
+        return Task.WhenAll(transferFinished?.Task ?? Task.CompletedTask, deckRefreshFinished?.Task ?? Task.CompletedTask,
+            StopOpenPeriodWorkAsync());
     }
 
     internal async Task SealAsync()
@@ -425,6 +435,7 @@ internal sealed partial class MatrixPage : ContentPage
         {
             browser.Handler?.DisconnectHandler();
             refreshBrowser.Handler?.DisconnectHandler();
+            periodBrowser.Handler?.DisconnectHandler();
             lifetime.Dispose();
         }
     }
@@ -525,19 +536,22 @@ internal sealed partial class MatrixPage : ContentPage
 
     private async Task OpenSectionAsync(Section next)
     {
-        if (next != section)
+        if (next == section) return;
+        var fromOpenPeriods = section == Section.OpenPeriods;
+        if (next == Section.OpenPeriods)
         {
-            if (next == Section.OpenPeriods) sectionBeforeOpenPeriods = section;
-            section = next;
-            SetHeadingCollapsed(false, animate: false);
-            if (transfer == null) status.Text = "";
-            UpdateControls();
+            sectionBeforeOpenPeriods = section;
+            absencePreloadTimer?.Stop();
+            if (periodSnapshot is { SchoolYear: var year } && year != OpenPeriodsSchoolYear) ResetOpenPeriods();
         }
+        section = next;
+        SetHeadingCollapsed(false, animate: false);
+        if (transfer == null) status.Text = "";
+        UpdateControls();
         switch (section)
         {
-            case Section.Classes: await RefreshDeckAsync(); break;
-            case Section.Matrix: await OpenDailyMatrixAsync(); break;
-            case Section.OpenPeriods: await LoadOpenPeriodsAsync(); break;
+            case Section.Classes when !fromOpenPeriods: await RefreshDeckAsync(); break;
+            case Section.Matrix: await OpenDailyMatrixAsync(cachedOnly: fromOpenPeriods); break;
         }
     }
 
@@ -617,7 +631,7 @@ internal sealed partial class MatrixPage : ContentPage
             {
                 deck.SetClasses([], CreateDeckCard);
                 matrixCard.Clear("", ChooseClass);
-                if (schoolYear != null) ResetOpenPeriods();
+                if (periodSnapshot is { SchoolYear: var periodYear } && periodYear != OpenPeriodsSchoolYear) ResetOpenPeriods();
             }
             if (selectedRange is { } saved && (!year.Contains(saved.From) || !year.Contains(saved.To)))
                 selectedRange = null;
@@ -708,7 +722,7 @@ internal sealed partial class MatrixPage : ContentPage
         else await OpenDailyMatrixAsync(force: true);
     }
 
-    private async Task OpenDailyMatrixAsync(bool force = false)
+    private async Task OpenDailyMatrixAsync(bool force = false, bool cachedOnly = false)
     {
         if (section != Section.Matrix || classPicker.SelectedItem is not Student choice || schoolYear is not { } year)
         {
@@ -723,10 +737,11 @@ internal sealed partial class MatrixPage : ContentPage
         {
             var other = deck.Entries.FirstOrDefault(entry => entry.Class.Id == choice.Id)?.Card;
             if (other?.Matrix is { } snapshot && Matches(snapshot)) matrixCard.ShowMatrix(snapshot, other.IsFromDevice);
-            else matrixCard.Clear(choice.Name, sessionReady ? "Berichte werden geladen …" :
+            else matrixCard.Clear(choice.Name, sessionReady && !cachedOnly ? "Berichte werden geladen …" :
                 "Für diesen Zeitraum liegt kein gespeicherter Stand vor. Tippe oben auf Aktualisieren, um die Daten abzurufen.");
         }
         ShowHeadingIfNoMatrix();
+        if (cachedOnly) return;
         if (!sessionReady || !force && !NeedsRefresh(matrixCard.Matrix, range))
         {
             ScheduleAbsencePreload();
@@ -1076,10 +1091,12 @@ internal sealed partial class MatrixPage : ContentPage
             signInRequired = false;
             signInDismissed = true;
             await StopDeckRefreshAsync();
+            await StopOpenPeriodWorkAsync();
             pendingExcuses.Clear();
             excuseSyncIssue = null;
             refreshReports = null;
             if (refreshBrowser.Browser is { RendererGone: false } refreshView) refreshView.Go("about:blank");
+            if (periodBrowser.Browser is { RendererGone: false } periodView) periodView.Go("about:blank");
             schoolYear = selectedRange = null;
             classes = [];
             FillClassPicker();
@@ -1269,7 +1286,7 @@ internal sealed partial class MatrixPage : ContentPage
 
     private async Task<int> ShowDialogAsync(string title, string[]? items, string? message, CancellationToken token,
         string closeLabel = "Schließen", global::Android.Widget.IListAdapter? adapter = null,
-        string? acceptLabel = null, global::Android.Views.View? content = null)
+        string? acceptLabel = null, global::Android.Views.View? content = null, Action<NativeDialog>? shown = null)
     {
         if (locked || token.IsCancellationRequested || activeDialog != null ||
             Platform.CurrentActivity is not { IsFinishing: false, IsDestroyed: false } activity) return -1;
@@ -1289,6 +1306,7 @@ internal sealed partial class MatrixPage : ContentPage
         try
         {
             dialog.Show();
+            shown?.Invoke(dialog);
             return await result.Task.WaitAsync(token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return -1; }
@@ -1324,8 +1342,9 @@ internal sealed partial class MatrixPage : ContentPage
         chooseClasses.IsVisible = !restoring && hasClasses;
         menu.IsEnabled = signIn.IsEnabled = chooseClasses.IsEnabled = !ControlsLocked;
         UpdateOpenPeriodsToggle(periodsVisible);
+        openPeriodDrafts.IsEnabled = !ControlsLocked;
         refresh.IsVisible = !restoring && CanLoadView();
-        refresh.IsEnabled = !ControlsLocked && !VisibleTransfer;
+        refresh.IsEnabled = !ControlsLocked && !(periodsVisible ? InteractiveTransferVisible : VisibleTransfer);
         SemanticProperties.SetDescription(refresh, sessionReady ? "Aktualisieren" : "Zum Aktualisieren bei WebUntis anmelden");
         classPicker.IsVisible = rangeButton.IsVisible = matrixVisible;
         classPicker.IsEnabled = rangeButton.IsEnabled = !ControlsLocked;

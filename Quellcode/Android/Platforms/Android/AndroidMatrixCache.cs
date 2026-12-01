@@ -11,6 +11,8 @@ using CipherMode = Javax.Crypto.CipherMode;
 namespace WebUntisAuswertung.Mobile;
 
 internal sealed record CachedClasses(Student[] Classes, ReportRange SchoolYear);
+internal sealed record CachedOpenPeriods(int SchoolYear, DateTimeOffset FetchedAt, OpenPeriod[] Periods);
+internal sealed record OpenPeriodDraft(OpenPeriod Period, string Content);
 
 internal sealed class AndroidMatrixCache
 {
@@ -20,6 +22,8 @@ internal sealed class AndroidMatrixCache
     private const string ClassesFile = "classes.bin";
     private const string SessionFile = "session.bin";
     private const string LoginFile = "login.bin";
+    private const string OpenPeriodsFile = "open-periods.bin";
+    private const string OpenPeriodDraftsFile = "open-period-drafts.bin";
     private const int NonceSize = 12;
     private const int TagSize = 16;
     private const int MaxFileSize = 32 * 1024 * 1024;
@@ -50,6 +54,33 @@ internal sealed class AndroidMatrixCache
 
     public Task SaveClassesAsync(CachedClasses data, CancellationToken token) =>
         Run(() => Write(ClassesFile, data, token), token);
+
+    public Task<CachedOpenPeriods?> ReadOpenPeriodsAsync(int schoolYear, CancellationToken token) => Run(() =>
+    {
+        var stored = Read<CachedOpenPeriods>(OpenPeriodsFile);
+        return stored is { Periods: not null } && stored.SchoolYear == schoolYear && stored.FetchedAt != default &&
+            stored.Periods.All(period => period is { Key: not null, ClassName: not null, Subject: not null } &&
+                period.Day != default && period.Start < period.End && (period.AttendanceMissing || period.ContentMissing))
+            ? stored : null;
+    }, token);
+
+    public Task SaveOpenPeriodsAsync(CachedOpenPeriods data, CancellationToken token) =>
+        Run(() => Write(OpenPeriodsFile, data, token), token);
+
+    public Task<OpenPeriodDraft[]> ReadOpenPeriodDraftsAsync(int schoolYear, CancellationToken token) => Run(() =>
+        ReadOpenPeriodDrafts().Where(draft => SchoolYears.StartYear(draft.Period.Day) == schoolYear).ToArray(), token);
+
+    public Task SetOpenPeriodDraftAsync(OpenPeriod period, string? content, CancellationToken token) => Run(() =>
+    {
+        var drafts = ReadOpenPeriodDrafts().Where(draft => draft.Period.Key != period.Key).ToList();
+        if (content != null) drafts.Add(new(period, content));
+        if (drafts.Count == 0) File.Delete(Path.Combine(Folder, OpenPeriodDraftsFile));
+        else Write(OpenPeriodDraftsFile, drafts, token);
+    }, token);
+
+    private static OpenPeriodDraft[] ReadOpenPeriodDrafts() =>
+        (Read<OpenPeriodDraft[]>(OpenPeriodDraftsFile) ?? []).Where(draft => draft is { Period.Key.Length: > 0 } &&
+            !string.IsNullOrWhiteSpace(draft.Content)).ToArray();
 
     public Task<SavedWebUntisCookie[]?> ReadSessionAsync(CancellationToken token) =>
         Run(() => Read<SavedWebUntisCookie[]>(SessionFile), token);

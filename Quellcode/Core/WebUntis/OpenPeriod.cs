@@ -9,6 +9,8 @@ internal sealed record OpenPeriod(DateOnly Day, TimeOnly Start, TimeOnly End, st
     public string DateLabel => Day.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
     public string TimeLabel => $"{Start:HH:mm}–{End:HH:mm}";
     public string Caption => $"{ClassName} · {Subject}\n{DateLabel} · {TimeLabel}";
+    public bool Needs(OpenPeriodAction action) => action == OpenPeriodAction.Content ? ContentMissing : AttendanceMissing;
+
     public string Missing => (AttendanceMissing, ContentMissing) switch
     {
         (true, true) => "Abwesenheitskontrolle und Lehrstoff",
@@ -67,20 +69,24 @@ internal static class OpenPeriodReader
         }
     }
 
-    public static async Task<OpenPeriod?> FindAsync(OpenPeriod expected,
+    public static async Task<(bool Reliable, OpenPeriod? Match)> FindAsync(OpenPeriod expected,
         Func<string, CancellationToken, Task<ReportState?>> command, CancellationToken token)
     {
-        if (expected.Key.Length == 0) return null;
+        if (expected.Key.Length == 0) return (false, null);
         OpenPeriod? result = null;
+        var ambiguous = false;
         var completed = await VisitPagesAsync(command, page =>
         {
-            if (page.Rows.Where(row => row.Key == expected.Key).ToArray() is [var row] && row.Parse() is { } match &&
+            var matches = page.Rows.Where(row => row.Key == expected.Key).ToArray();
+            if (matches.Length == 0) return false;
+            if (matches is [var row] && row.Parse() is { } match &&
                 match.Day == expected.Day && match.Start == expected.Start && match.End == expected.End &&
                 match.ClassName == expected.ClassName && match.Subject == expected.Subject)
                 result = match;
-            return result != null;
+            else ambiguous = true;
+            return true;
         }, token);
-        return completed ? result : null;
+        return completed && !ambiguous ? (true, result) : (false, null);
     }
 
     private static async Task<bool> VisitPagesAsync(

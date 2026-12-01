@@ -51,13 +51,14 @@ public sealed class OpenPeriodsTests
         var selected = new OpenPeriodRow("01.12.2026 10:00 - 10:45", "A", "ET", true, true, "selected", true);
         var lookalike = selected with { Key = "other" };
         var page = new OpenPeriodPage(1, "first", true, [lookalike]);
-        var result = await OpenPeriodReader.FindAsync(selected.Parse()!, (action, _) =>
+        var (reliable, result) = await OpenPeriodReader.FindAsync(selected.Parse()!, (action, _) =>
         {
             if (action == "openPeriods") return Task.FromResult<ReportState?>(new() { OpenPeriods = page });
             page = new OpenPeriodPage(2, "second", false, [selected with { ContentMissing = false }]);
             return Task.FromResult<ReportState?>(new() { OpenPeriodsAdvanced = true });
         }, CancellationToken.None);
 
+        Assert.True(reliable);
         Assert.NotNull(result);
         Assert.Equal("selected", result.Key);
         Assert.False(result.ContentMissing);
@@ -70,7 +71,25 @@ public sealed class OpenPeriodsTests
         var original = new OpenPeriodRow("01.12.2026 10:00 - 10:45", "A", "ET", true, true, "selected", true);
         var current = original with { DateAndTime = "01.12.2026 10:45 - 11:30" };
         var state = new ReportState { OpenPeriods = new(1, "page", false, [current]) };
-        Assert.Null(await OpenPeriodReader.FindAsync(original.Parse()!, (_, _) => Task.FromResult<ReportState?>(state),
-            CancellationToken.None));
+        var (reliable, result) = await OpenPeriodReader.FindAsync(original.Parse()!, (_, _) => Task.FromResult<ReportState?>(state),
+            CancellationToken.None);
+        Assert.False(reliable);
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task DistinguishesAnUnavailablePageFromAConfirmedMissingPeriod()
+    {
+        var existing = new OpenPeriodRow("01.12.2026 10:00 - 10:45", "A", "ET", true, true, "selected", true).Parse()!;
+        var empty = new ReportState { OpenPeriods = new(1, "empty", false, []) };
+        var denied = new ReportState { Stage = "denied" };
+        var interrupted = new ReportState { OpenPeriods = new(1, "first", true, []) };
+
+        Assert.Equal((true, (OpenPeriod?)null), await FindAsync(empty));
+        Assert.Equal((false, (OpenPeriod?)null), await FindAsync(denied));
+        Assert.Equal((false, (OpenPeriod?)null), await FindAsync(interrupted));
+
+        Task<(bool, OpenPeriod?)> FindAsync(ReportState state) => OpenPeriodReader.FindAsync(existing, (command, _) =>
+            Task.FromResult<ReportState?>(command == "openPeriods" ? state : null), CancellationToken.None);
     }
 }

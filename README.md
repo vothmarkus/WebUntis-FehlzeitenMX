@@ -32,6 +32,8 @@ Unter **⋮ → Einstellungen** findest du **Anmeldung**, **Klassenauswahl**, **
 
 Das Tafel-und-Uhr-Symbol links neben **↻** wechselt zwischen der zuletzt geöffneten Fehlzeitenmatrix und **Offene Stunden**. Dasselbe Symbol findest du unter **⋮ → Offene Stunden**. Die Liste zeigt Datum, Uhrzeit, Klasse, Fach und die fehlenden Einträge. Tippe auf eine Stunde, um Lehrstoff zu speichern oder die vorhandenen Abwesenheiten anzusehen und die Kontrolle zu bestätigen. Die angezeigten Aktionen richten sich danach, welche Formulare WebUntis für diese Stunde anbietet.
 
+Beim Wechsel zeigt die App den vorhandenen Datenstand an. Rufe **Offene Stunden** beim ersten Öffnen über **↻** ab. Die App speichert die Liste verschlüsselt auf dem Gerät. Das Lehrstofffenster öffnet sofort. Beim Speichern prüft die App im Hintergrund, ob WebUntis noch einen Eintrag braucht. Bei Konflikten bleibt dein Text als Lehrstoffentwurf verfügbar. Eine bereits abgeschlossene Abwesenheitskontrolle gilt als erledigt.
+
 Beim Start und beim Zurückkehren in die App entsperrst du sie über die Android-Abfrage mit Biometrie oder deiner Displaysperre.
 
 Beim ersten Start erscheint nach dem Entsperren die Auswahl für die WebUntis-Anmeldung. Mit **Automatische Anmeldung** öffnest du direkt das Formular für deine Zugangsdaten. Nach **Speichern** verwendet die App diese für die erste Anmeldung. **Manuelle Anmeldung** öffnet direkt die WebUntis-Anmeldeseite. Mit **Später** kannst du die Anmeldung überspringen und sie in den Einstellungen einrichten.

@@ -5,11 +5,13 @@ using static WebUntisAuswertung.Core.WebUntisReports;
 
 namespace WebUntisAuswertung.Mobile;
 
+internal sealed record OpenPeriodUpdate(OpenPeriod? Period, string? Issue = null);
+
 internal sealed partial class AndroidReports
 {
-    private async Task OpenPeriodsPageAsync(int year, IProgress<string> progress, CancellationToken token)
+    private async Task OpenPeriodsPageAsync(int year, IProgress<string> progress, CancellationToken token, bool allowSignIn)
     {
-        var reportPage = await OpenReportsAsync(progress, token);
+        var reportPage = await OpenReportsAsync(progress, token, allowSignIn: allowSignIn);
         if (reportPage.GlobalYear is { } shown && shown != year.ToString(CultureInfo.InvariantCulture))
             await SelectYearAsync(year, token);
 
@@ -30,72 +32,103 @@ internal sealed partial class AndroidReports
         return state;
     }
 
-    public async Task<OpenPeriodForm> ReadOpenPeriodFormAsync(OpenPeriod period, OpenPeriodAction action,
+    public async Task<(OpenPeriod? Period, OpenPeriodForm? Form)> ReadOpenPeriodAttendanceAsync(OpenPeriod period,
         IProgress<string> progress, CancellationToken token)
     {
         await supplements.WaitAsync(token);
-        try { return await OpenPeriodFormAsync(period, action, progress, token); }
+        try
+        {
+            var year = SchoolYears.StartYear(period.Day);
+            var current = await FindOpenPeriodAsync(period, year, progress, token);
+            if (current == null || !current.AttendanceAction && !current.AttendanceMissing) return (current, null);
+            var form = await OpenPeriodFormAsync(current, OpenPeriodAction.Attendance, year, token);
+            if (form != null) return (current, form);
+            current = await FindOpenPeriodAsync(period, year, progress, token);
+            if (current?.AttendanceMissing != true) return (current, null);
+            throw new InvalidOperationException("WebUntis hat die Abwesenheitsliste für diese Stunde nicht vollständig angezeigt.");
+        }
         finally { supplements.Release(); }
     }
 
-    public async Task<OpenPeriod[]> SubmitOpenPeriodFormAsync(OpenPeriod period, OpenPeriodAction action, OpenPeriodForm original,
+    public async Task<OpenPeriodUpdate> SubmitOpenPeriodFormAsync(OpenPeriod period, OpenPeriodAction action, OpenPeriodForm? reviewed,
         string? content, IProgress<string> progress, CancellationToken token)
     {
         await supplements.WaitAsync(token);
         try
         {
             var year = SchoolYears.StartYear(period.Day);
-            var current = await OpenPeriodFormAsync(period, action, progress, token);
-            if (current.Content != original.Content || !current.Absences.SequenceEqual(original.Absences, StringComparer.Ordinal))
-                throw new InvalidOperationException("Die Stunde wurde in WebUntis geändert. Öffne sie erneut und prüfe den aktuellen Stand.");
+            var current = await FindOpenPeriodAsync(period, year, progress, token);
+            if (current?.Needs(action) != true) return AlreadyCompleted(current);
+
+            var form = await OpenPeriodFormAsync(current, action, year, token);
+            if (form == null)
+            {
+                var latest = await FindOpenPeriodAsync(period, year, progress, token);
+                if (latest?.Needs(action) != true) return AlreadyCompleted(latest);
+                throw new InvalidOperationException("WebUntis hat das Formular für diese Stunde nicht vollständig angezeigt.");
+            }
+            const string changedAbsences = "Die Abwesenheiten wurden in WebUntis geändert. Öffne die Stunde und prüfe die aktuelle Liste.";
 
             if (action == OpenPeriodAction.Content)
             {
                 if (string.IsNullOrWhiteSpace(content))
                     throw new InvalidOperationException("Trage zuerst einen Lehrstoff ein.");
-                var input = await ReadOpenPeriodPageAsync("fillOpenPeriodContent", year, token, period, action, current, content);
+                if (form.Content == null)
+                    throw new InvalidOperationException("WebUntis hat das Lehrstofffeld nicht vollständig angezeigt.");
+                if (!string.IsNullOrWhiteSpace(form.Content))
+                    return new(current, "In WebUntis steht inzwischen Lehrstoff für diese Stunde.");
+                var input = await ReadOpenPeriodPageAsync("fillOpenPeriodContent", year, token, current, action, form, content);
                 if (input is not { OpenPeriodInputSet: true })
-                    throw new InvalidOperationException(input?.Error ?? "Das Lehrstofffeld ist in WebUntis nicht mehr verfügbar.");
+                    throw new InvalidOperationException(input?.Error ?? "Das Lehrstofffeld wurde in WebUntis geändert.");
             }
+            else if (!form.HasSubmitControl) return await VerifyAsync(changedAbsences);
+            else if (reviewed == null || !form.Absences.SequenceEqual(reviewed.Absences, StringComparer.Ordinal))
+                throw new InvalidOperationException(changedAbsences);
 
             progress.Report(action == OpenPeriodAction.Content ? "Lehrstoff wird gespeichert …" : "Abwesenheitskontrolle wird bestätigt …");
             var submitted = await WaitForPeriodStateAsync(year, action, "submitOpenPeriodForm", token,
-                state => state.OpenPeriodX.HasValue && state.OpenPeriodY.HasValue, period, current, content, seconds: 4);
+                state => state.OpenPeriodX.HasValue && state.OpenPeriodY.HasValue, current, form, content, seconds: 4);
             if (!await TapPeriodControlAsync(submitted, token))
-                throw new InvalidOperationException("WebUntis bietet die Aktion für diese Stunde gerade nicht an.");
+            {
+                if (action == OpenPeriodAction.Attendance) return await VerifyAsync(changedAbsences);
+                throw new InvalidOperationException("WebUntis hat das Speichern für diese Stunde gerade nicht angeboten.");
+            }
 
             await WaitForPeriodStateAsync(year, action, "openPeriodForm", token,
-                state => !view.Navigating && state.OpenPeriodForm is not { HasSubmitControl: true }, period, seconds: 8);
-            await OpenPeriodsPageAsync(year, progress, token);
-            var entries = await OpenPeriodReader.ReadAsync((command, readToken) => ReadOpenPeriodPageAsync(command, year, readToken), token);
-            if (entries == null || entries.Any(entry => entry.Key == period.Key &&
-                (action == OpenPeriodAction.Content ? entry.ContentMissing : entry.AttendanceMissing)))
-                throw new InvalidOperationException("WebUntis hat die Änderung noch nicht bestätigt. Aktualisiere die Liste und prüfe den Eintrag.");
-            return entries;
+                state => state.OpenPeriodForm is not { HasSubmitControl: true }, current, seconds: 8);
+            return await VerifyAsync("WebUntis hat die Änderung noch nicht bestätigt. Aktualisiere die Liste und prüfe die Stunde.");
+
+            OpenPeriodUpdate AlreadyCompleted(OpenPeriod? latest) => new(latest, action == OpenPeriodAction.Content
+                ? "In WebUntis ist für diese Stunde keine Lehrstoffeingabe mehr offen." : null);
+
+            async Task<OpenPeriodUpdate> VerifyAsync(string message)
+            {
+                var verified = await FindOpenPeriodAsync(period, year, progress, token);
+                if (verified?.Needs(action) == true) throw new InvalidOperationException(message);
+                return new(verified);
+            }
         }
         finally { supplements.Release(); }
     }
 
-    private async Task<OpenPeriodForm> OpenPeriodFormAsync(OpenPeriod period, OpenPeriodAction action,
-        IProgress<string> progress, CancellationToken token)
+    private async Task<OpenPeriod?> FindOpenPeriodAsync(OpenPeriod period, int year, IProgress<string> progress, CancellationToken token)
     {
-        var year = SchoolYears.StartYear(period.Day);
-        await OpenPeriodsPageAsync(year, progress, token);
-        var current = await OpenPeriodReader.FindAsync(period, (command, readToken) => ReadOpenPeriodPageAsync(command, year, readToken), token);
-        if (current == null)
-            throw new InvalidOperationException("Diese Stunde ist in WebUntis nicht mehr offen. Aktualisiere die Liste.");
+        await OpenPeriodsPageAsync(year, progress, token, allowSignIn: false);
+        var (reliable, current) = await OpenPeriodReader.FindAsync(period,
+            (command, readToken) => ReadOpenPeriodPageAsync(command, year, readToken), token);
+        if (!reliable) throw new InvalidOperationException("WebUntis hat den aktuellen Stand dieser Stunde nicht vollständig geliefert.");
+        return current;
+    }
 
+    private async Task<OpenPeriodForm?> OpenPeriodFormAsync(OpenPeriod current, OpenPeriodAction action, int year, CancellationToken token)
+    {
         var target = await WaitForPeriodStateAsync(year, action, "openPeriodAction", token,
             state => state.OpenPeriodX.HasValue && state.OpenPeriodY.HasValue, current, seconds: 3);
-        if (!await TapPeriodControlAsync(target, token))
-            throw new InvalidOperationException(action == OpenPeriodAction.Content
-                ? "WebUntis bietet für diese Stunde keine Lehrstoffeingabe an."
-                : "WebUntis bietet für diese Stunde keine Abwesenheitsansicht an.");
+        if (!await TapPeriodControlAsync(target, token)) return null;
 
         var form = await WaitForPeriodStateAsync(year, action, "openPeriodForm", token,
             state => state.OpenPeriodForm != null, current);
-        return form?.OpenPeriodForm
-            ?? throw new InvalidOperationException("WebUntis hat das Formular für diese Stunde nicht vollständig angezeigt.");
+        return form?.OpenPeriodForm;
     }
 
     private async Task<ReportState?> WaitForPeriodStateAsync(int year, OpenPeriodAction action, string command,
