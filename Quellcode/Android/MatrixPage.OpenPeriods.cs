@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using WebUntisAuswertung.Core;
 using static WebUntisAuswertung.Mobile.MobileStyle;
 
@@ -15,6 +16,7 @@ internal sealed partial class MatrixPage
     private CancellationTokenSource? periodCancellation;
     private AndroidReports? periodReports;
     private CachedOpenPeriods? periodSnapshot;
+    private ObservableCollection<OpenPeriod> openPeriodRows = [];
     private string? periodMessage;
     private bool periodMessageIsError;
 
@@ -139,23 +141,30 @@ internal sealed partial class MatrixPage
 
     private Task<bool> UpdateOpenPeriodAsync(OpenPeriod old, OpenPeriod? current, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (periodSnapshot is not { } snapshot || snapshot.SchoolYear != OpenPeriodsSchoolYear) return Task.FromResult(true);
         var index = Array.FindIndex(snapshot.Periods, item => item.Key == old.Key);
         if (index < 0 || current == snapshot.Periods[index]) return Task.FromResult(true);
 
-        var entries = snapshot.Periods.ToList();
-        if (current is { ContentMissing: true } or { AttendanceMissing: true }) entries[index] = current;
-        else entries.RemoveAt(index);
-        return RememberOpenPeriodsAsync(snapshot with { Periods = entries.ToArray() }, token);
+        if (current is { ContentMissing: true } or { AttendanceMissing: true }) openPeriodRows[index] = current;
+        else openPeriodRows.RemoveAt(index);
+        var updated = snapshot with { Periods = openPeriodRows.ToArray() };
+        periodSnapshot = updated;
+        UpdateOpenPeriodsSummary(updated);
+        return TryCacheAsync(() => cache.SaveOpenPeriodsAsync(updated, token));
     }
 
     private void RenderOpenPeriods()
     {
         var snapshot = periodSnapshot?.SchoolYear == OpenPeriodsSchoolYear ? periodSnapshot : null;
-        openPeriodsList.ItemsSource = snapshot?.Periods;
+        openPeriodRows = new(snapshot?.Periods ?? []);
+        openPeriodsList.ItemsSource = openPeriodRows;
+        UpdateOpenPeriodsSummary(snapshot);
+    }
+
+    private void UpdateOpenPeriodsSummary(CachedOpenPeriods? snapshot) =>
         openPeriodsSummary.Text = snapshot == null ? "Tippe auf ↻, um offene Stunden zu laden." :
             $"{OpenPeriod.CountLabel(snapshot.Periods.Length)} · Stand {snapshot.FetchedAt.LocalDateTime:dd.MM.yyyy HH:mm}";
-    }
 
     private async Task ShowOpenPeriodAsync(OpenPeriod period)
     {
@@ -230,9 +239,6 @@ internal sealed partial class MatrixPage
                     var service = GetPeriodReports();
                     var (current, form) = await service.ReadOpenPeriodAttendanceAsync(period, PeriodProgress, token);
                     token.ThrowIfCancellationRequested();
-                    var stored = await UpdateOpenPeriodAsync(period, current, token);
-                    token.ThrowIfCancellationRequested();
-                    if (!stored) SetPeriodMessage("Der aktuelle Stand konnte auf dem Gerät nicht gespeichert werden.");
                     if (!dialog.IsShowing) return;
                     var complete = current?.AttendanceMissing != true;
                     var message = form switch

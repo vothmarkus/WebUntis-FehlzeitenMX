@@ -11,10 +11,11 @@ internal sealed partial class MatrixPage
     private CancellationTokenSource? deckRefresh;
     private TaskCompletionSource? deckRefreshFinished;
     private double deckProgress;
+    private bool automaticDeckRefresh;
     private string? editingClassId;
     private bool changingSession;
 
-    private async Task RefreshDeckAsync(bool force = false)
+    private async Task RefreshDeckAsync(bool force = false, bool automatic = false)
     {
         if (!sessionReady || locked || restoring || changingSession || changingSelection || Window == null ||
             deckRefresh != null || schoolYear is not { } year) return;
@@ -32,6 +33,7 @@ internal sealed partial class MatrixPage
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         deckRefresh = cancellation;
         deckRefreshFinished = completion;
+        automaticDeckRefresh = automatic;
         var token = cancellation.Token;
         deckProgress = 0;
         refreshStatus.Text = "Klassen werden aktualisiert …";
@@ -108,7 +110,8 @@ internal sealed partial class MatrixPage
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            ReportResult("Aktualisierung abgebrochen");
+            if (!automatic || editingClassId == null && section != Section.OpenPeriods)
+                ReportResult("Aktualisierung abgebrochen");
         }
         catch (WebUntisSignInRequiredException)
         {
@@ -129,10 +132,11 @@ internal sealed partial class MatrixPage
         {
             deckRefresh = null;
             deckRefreshFinished = null;
+            automaticDeckRefresh = false;
             try { if (!locked && Window != null) UpdateControls(); }
             finally { completion.TrySetResult(); }
         }
-        if (signInRequired && !sessionReady) await CheckSessionAsync();
+        if (!token.IsCancellationRequested && signInRequired && !sessionReady) await CheckSessionAsync();
 
         void ResetEmptyCard(MatrixCard card, Student choice, string message)
         {

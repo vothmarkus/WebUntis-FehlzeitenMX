@@ -373,6 +373,7 @@ internal sealed partial class MatrixPage : ContentPage
 
     private void ResumeRefresh()
     {
+        if (locked || editingClassId != null || section == Section.OpenPeriods) return;
         if (refreshTimer == null)
         {
             refreshTimer = Dispatcher.CreateTimer();
@@ -380,8 +381,9 @@ internal sealed partial class MatrixPage : ContentPage
             refreshTimer.IsRepeating = true;
             refreshTimer.Tick += async (_, _) =>
             {
+                if (ControlsLocked || editingClassId != null || activeDialog != null || section == Section.OpenPeriods) return;
                 if (!sessionReady) await CheckSessionAsync();
-                else if (section != Section.OpenPeriods) await RefreshDeckAsync(force: true);
+                else await RefreshDeckAsync(force: true, automatic: true);
             };
         }
         refreshTimer.Start();
@@ -455,7 +457,8 @@ internal sealed partial class MatrixPage : ContentPage
         }
         if (CanCheck()) await LoadClassesAsync(background: true);
 
-        bool CanCheck() => !ControlsLocked && !menuOpen && !ModalVisible && transfer == null && !sessionReady &&
+        bool CanCheck() => !ControlsLocked && !menuOpen && !ModalVisible && activeDialog == null && editingClassId == null &&
+            transfer == null && !sessionReady &&
             !signInDismissed && Window != null;
     }
 
@@ -541,6 +544,7 @@ internal sealed partial class MatrixPage : ContentPage
         if (next == Section.OpenPeriods)
         {
             sectionBeforeOpenPeriods = section;
+            refreshTimer?.Stop();
             absencePreloadTimer?.Stop();
             if (periodSnapshot is { SchoolYear: var year } && year != OpenPeriodsSchoolYear) ResetOpenPeriods();
         }
@@ -548,10 +552,12 @@ internal sealed partial class MatrixPage : ContentPage
         SetHeadingCollapsed(false, animate: false);
         if (transfer == null) status.Text = "";
         UpdateControls();
+        if (fromOpenPeriods) ResumeRefresh();
         switch (section)
         {
             case Section.Classes when !fromOpenPeriods: await RefreshDeckAsync(); break;
             case Section.Matrix: await OpenDailyMatrixAsync(cachedOnly: fromOpenPeriods); break;
+            case Section.OpenPeriods when automaticDeckRefresh: await StopDeckRefreshAsync(); break;
         }
     }
 
@@ -786,7 +792,7 @@ internal sealed partial class MatrixPage : ContentPage
 
     private void ScheduleAbsencePreload()
     {
-        if (locked || !sessionReady || Window == null) return;
+        if (locked || !sessionReady || Window == null || editingClassId != null || section == Section.OpenPeriods) return;
         if (absencePreloadTimer == null)
         {
             absencePreloadTimer = Dispatcher.CreateTimer();
@@ -800,7 +806,7 @@ internal sealed partial class MatrixPage : ContentPage
 
     private async Task PreloadActiveAbsencesAsync()
     {
-        if (!sessionReady || ControlsLocked || menuOpen || transfer != null || modalOpen ||
+        if (!sessionReady || ControlsLocked || menuOpen || transfer != null || modalOpen || editingClassId != null ||
             ActiveCard?.Matrix is not { } matrix || !classSelection.Teachers.Contains(matrix.ClassId) ||
             reports?.HasPreparedAbsences(matrix) == true || !matrix.Cells.Values.Any(HasExcusableEntries)) return;
 
@@ -1118,16 +1124,24 @@ internal sealed partial class MatrixPage : ContentPage
         if (ControlsLocked || menuOpen || modalOpen || editingClassId != null ||
             !classSelection.Teachers.Contains(matrix.ClassId) || !IsCurrent()) return;
         editingClassId = matrix.ClassId;
+        refreshTimer?.Stop();
+        absencePreloadTimer?.Stop();
         excuseSource = source;
         source?.SetOpeningExcuse(true);
         editRevisions[matrix.ClassId] = editRevisions.GetValueOrDefault(matrix.ClassId) + 1;
-        try { await RunAsync(EditAsync); }
+        var saved = false;
+        try
+        {
+            if (automaticDeckRefresh) await StopDeckRefreshAsync();
+            await RunAsync(EditAsync);
+        }
         finally
         {
             if (ReferenceEquals(source, dayDetails)) source?.SetOpeningExcuse(false);
             excuseSource = null;
             editingClassId = null;
-            if (pendingExcuses.Count > 0) _ = RefreshExcusesAsync();
+            if (saved) _ = RefreshExcusesAsync();
+            if (Window != null) ResumeRefresh();
         }
 
         async Task EditAsync(AndroidReports service, IProgress<string> progress, CancellationToken token)
@@ -1164,7 +1178,9 @@ internal sealed partial class MatrixPage : ContentPage
             if (index < 0 || !IsCurrent()) return;
             var row = choices[index];
             var save = await service.ShowExcuseAsync(matrix, student, day, row, progress, token);
-            if (save.Saved) QueueExcuse(matrix, student, day, row, save.Status);
+            saved = save.Saved;
+            if (saved) QueueExcuse(matrix, student, day, row, save.Status);
+            else status.Text = "";
         }
 
         bool IsCurrent() => !detailTransition && ReferenceEquals(source, dayDetails) &&

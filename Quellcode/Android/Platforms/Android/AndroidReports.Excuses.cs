@@ -77,7 +77,7 @@ internal sealed partial class AndroidReports
         var person = AbsenceActions.RequirePerson(matrix, student);
         var editorId = Guid.NewGuid().ToString("N");
         var year = SchoolYears.StartYear(matrix.From);
-        var refresh = false;
+        var saveRequested = false;
         var closed = false;
         string? requestedStatus = null;
         closeExcuse = false;
@@ -104,16 +104,12 @@ internal sealed partial class AndroidReports
             while (!closed && !closeExcuse)
             {
                 var form = await ReadEditorAsync(token);
-                if (!closed && !form.AbsenceEditorVisible && !view.Navigating)
-                {
-                    // A document replacement can outlive the old WebView's close signal.
-                    refresh = true;
-                    break;
-                }
+                // WebUntis can replace the document before its close signal arrives.
+                if (!form.AbsenceEditorVisible && !view.Navigating) break;
                 if (!closed && !closeExcuse) await Task.Delay(220, token);
             }
             token.ThrowIfCancellationRequested();
-            return new ExcuseSave(refresh && !closeExcuse, CsvReport.ReadExcuse(requestedStatus ?? ""));
+            return new ExcuseSave(saveRequested, CsvReport.ReadExcuse(requestedStatus ?? ""));
         }
         finally
         {
@@ -164,11 +160,11 @@ internal sealed partial class AndroidReports
             var state = await CommandAsync("excuseState", readingToken, year: year, editorId: editorId);
             if (!closed && (state.AbsenceEditorVisible || state.AbsenceEditorClosed))
             {
-                refresh = state.AbsenceEditorSaveRequested;
+                saveRequested = state.AbsenceEditorSaveRequested;
                 requestedStatus = state.AbsenceEditorRequestedStatus;
                 closed = state.AbsenceEditorClosed;
             }
-            if (!closed && !refresh) CheckAbsencePage(state);
+            if (!closed && !saveRequested) CheckAbsencePage(state);
             return state;
         }
 
@@ -177,8 +173,8 @@ internal sealed partial class AndroidReports
             EditorMessage? message;
             try { message = JsonSerializer.Deserialize<EditorMessage>(json, Json); }
             catch (JsonException) { return; }
-            if (message?.EditorId != editorId || message.Action is not ("save" or "closed")) return;
-            refresh = message.SaveRequested;
+            if (closed || message?.EditorId != editorId || message.Action is not ("save" or "closed")) return;
+            saveRequested = message.SaveRequested;
             requestedStatus = message.RequestedStatus;
             closed = message.Action == "closed";
         }
