@@ -32,7 +32,7 @@ jobs:
 
       - name: Android-Werkzeuge einrichten
         run: |
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools'
           dotnet workload install maui-android --skip-manifest-update
 
       - name: Tests ausführen
@@ -41,7 +41,7 @@ jobs:
       - name: ARM64-APK bauen
         run: |
           dotnet build Quellcode/Android/WebUntisFehlzeitenMX.Android.csproj \
-            -c Release --no-incremental --artifacts-path "$RUNNER_TEMP/android-build"
+            -c Release --no-incremental -p:AndroidSdkBuildToolsVersion=36.0.0 --artifacts-path "$RUNNER_TEMP/android-build"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -73,7 +73,7 @@ jobs:
           path: ${{ runner.temp }}/android-arm64-build
 
       - name: Android Build-Tools einrichten
-        run: sdkmanager 'build-tools;36.0.0'
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"'
 
       - name: APK signieren und prüfen
         id: sign
