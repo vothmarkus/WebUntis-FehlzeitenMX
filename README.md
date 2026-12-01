@@ -1,6 +1,6 @@
 # WebUntis-FehlzeitenMX
 
-Anwesenheitsmatrix für WebUntis am Berufskolleg für Technik Düren. Windows und die Android-Testversion verwenden dieselbe .NET-Bibliothek für Berichtssteuerung, CSV-Auswertung, Matrix und Tagesdetails. Die Windows-App exportiert auch Namenslisten für den Notenrechner.
+Anwesenheitsmatrix für WebUntis am Berufskolleg für Technik Düren. Windows und Android verwenden dieselbe .NET-Bibliothek für Berichtssteuerung, CSV-Auswertung, Matrix und Tagesdetails. Die Windows-App exportiert auch Namenslisten für den Notenrechner.
 
 ## Installation und Updates
 
@@ -22,13 +22,15 @@ Gespeicherte Matrizen erscheinen nach dem Entsperren mit Datum und Uhrzeit des l
 
 Die [Kurzanleitung](README.txt) und die [Installations- und Buildhinweise](Start-hier.txt) liegen auch dem Setup bei.
 
-## Android-Version 0.6.24
+## Android-App
 
 Installiere die APK auf einem Gerät mit Android 6 oder neuer und aktueller Android System WebView. Die APK ist für ARM64. Für einen x86-64-Emulator kann die App mit `-p:AndroidAbi=android-x64` gebaut werden.
 
-Die reguläre App heißt **WebUntis-FehlzeitenMX**. Der Wechsel von 0.6.15 auf 0.6.17 erfordert wegen des neuen Signierschlüssels einmalig eine Neuinstallation. Dadurch musst du deine Anmeldung und Klassenauswahl einmal neu einrichten.
+Die reguläre App heißt **WebUntis-FehlzeitenMX**. Beim Wechsel von einer Version bis 0.6.17 auf 0.6.26 oder neuer ist wegen des neuen Signierschlüssels einmalig eine Neuinstallation nötig. Dabei werden die lokal gespeicherten App-Daten gelöscht. Richte anschließend deine Anmeldung und Klassenauswahl erneut ein.
 
 Unter **⋮ → Einstellungen** findest du **Anmeldung**, **Klassenauswahl**, **Legende**, **App-Update** und **Impressum**. **App-Update** sucht beim Öffnen der Einstellungen nach Android-Releases auf GitHub. Wenn eine neuere ARM64-Version verfügbar ist, lädt die App die APK auf Wunsch, prüft sie und öffnet die Android-Installation. Bestätige dort das Update. Android kann beim ersten In-App-Update nach der Installationsfreigabe für Fehlzeiten MX fragen.
+
+Unter **⋮ → Offene Stunden** zeigt die App pro Stunde Datum, Uhrzeit, Klasse, Fach und die fehlenden Einträge für Abwesenheitskontrolle und Lehrstoff. Die Liste lädt beim Öffnen und lässt sich über **↻** aktualisieren.
 
 Beim Start und beim Zurückkehren in die App entsperrst du sie über die Android-Abfrage mit Biometrie oder deiner Displaysperre.
 
@@ -65,11 +67,11 @@ dotnet build Quellcode/Android/WebUntisFehlzeitenMX.Android.csproj -c Release --
 
 Erzeuge jede Release-APK mit `--no-incremental` in einem frischen Build-Verzeichnis. Ein inkrementeller Build kann die nativen Android-Startmethoden auslassen und direkt beim Start abstürzen. Prüfe für ARM64, dass die `lib/arm64-v8a/libxamarin-app.so` aus der fertigen APK `MainActivity_n_1onCreate` als JNI-Methode exportiert. Unter Linux zeigt `readelf --dyn-syms --wide` die Exporte an.
 
-Die APK liegt anschließend unter `Quellcode/Android/bin/Release/net10.0-android/android-arm64/`. Signiere die APK für die Veröffentlichung mit dem Release-Schlüssel und prüfe vor der Weitergabe mit `apksigner verify --print-certs` das Zertifikat. Bewahre den passwortgeschützten Keystore und das Passwort außerhalb des Repositorys an getrennten, dauerhaft verfügbaren Orten auf.
+Die APK aus einem lokalen Build liegt unter `Quellcode/Android/bin/Release/net10.0-android/android-arm64/`.
 
-Das Release-Zertifikat ab 0.6.17 hat den SHA-256-Fingerabdruck `470684d861322a3830a22579fdbc9f979c70191cec0168085e1abc05f3ae67d8`.
+Erhöhe für ein Android-Release `ApplicationVersion` und `ApplicationDisplayVersion` im Android-Projekt. Starte anschließend unter **Actions → Android-Release** den Workflow für `main`. Er baut die App, führt die Tests aus und signiert die APK mit den geschützten Secrets `WEBUNTIS_ANDROID_KEYSTORE` und `WEBUNTIS_ANDROID_KEYSTORE_PASSWORD` aus der Umgebung `android-release`. Die Signierung prüft Paket-ID, Version, ARM64 und das [Release-Zertifikat](Quellcode/Android/release-certificate.sha256).
 
-Android-Updates werden als GitHub-Prerelease mit einem Tag wie `android-v0.6.5` und der signierten Datei `WebUntis-FehlzeitenMX-Android-0.6.5-arm64.apk` veröffentlicht. Setze den Tag auf den Commit, zu dem die APK gebaut wurde, und erhöhe bei jedem Update `ApplicationVersion` und `ApplicationDisplayVersion`. Windows verwendet weiterhin die stabilen Releases mit `v…`-Tag.
+Das stabile Android-Release erhält einen Tag wie `android-v0.6.26` und enthält die Datei `WebUntis-FehlzeitenMX-Android-0.6.26-arm64.apk`. Das mit **Latest** markierte Windows-Release mit `v…`-Tag liefert den Installer für den Windows-Updater.
 
 Die gemeinsame CSV-Auswertung lässt sich mit fiktiven Berichten prüfen:
 
