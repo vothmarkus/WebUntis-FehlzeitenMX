@@ -44,4 +44,33 @@ public sealed class OpenPeriodsTests
         static Task<OpenPeriod[]?> Read(OpenPeriodRow[] rows) => OpenPeriodReader.ReadAsync((_, _) =>
             Task.FromResult<ReportState?>(new() { OpenPeriods = new(1, "first", false, rows) }), CancellationToken.None);
     }
+
+    [Fact]
+    public async Task FindsTheSelectedPeriodAfterItsPageChanges()
+    {
+        var selected = new OpenPeriodRow("01.12.2026 10:00 - 10:45", "A", "ET", true, true, "selected", true);
+        var lookalike = selected with { Key = "other" };
+        var page = new OpenPeriodPage(1, "first", true, [lookalike]);
+        var result = await OpenPeriodReader.FindAsync(selected.Parse()!, (action, _) =>
+        {
+            if (action == "openPeriods") return Task.FromResult<ReportState?>(new() { OpenPeriods = page });
+            page = new OpenPeriodPage(2, "second", false, [selected with { ContentMissing = false }]);
+            return Task.FromResult<ReportState?>(new() { OpenPeriodsAdvanced = true });
+        }, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("selected", result.Key);
+        Assert.False(result.ContentMissing);
+        Assert.True(result.AttendanceAction);
+    }
+
+    [Fact]
+    public async Task RefusesAChangedPeriod()
+    {
+        var original = new OpenPeriodRow("01.12.2026 10:00 - 10:45", "A", "ET", true, true, "selected", true);
+        var current = original with { DateAndTime = "01.12.2026 10:45 - 11:30" };
+        var state = new ReportState { OpenPeriods = new(1, "page", false, [current]) };
+        Assert.Null(await OpenPeriodReader.FindAsync(original.Parse()!, (_, _) => Task.FromResult<ReportState?>(state),
+            CancellationToken.None));
+    }
 }

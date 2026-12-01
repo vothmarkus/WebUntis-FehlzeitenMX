@@ -11,8 +11,8 @@
     <RootNamespace>WebUntisAuswertung.Mobile</RootNamespace>
     <ApplicationTitle>WebUntis-FehlzeitenMX</ApplicationTitle>
     <ApplicationId>de.markusvoth.webuntisfehlzeitenmx</ApplicationId>
-    <ApplicationDisplayVersion>0.6.26</ApplicationDisplayVersion>
-    <ApplicationVersion>33</ApplicationVersion>
+    <ApplicationDisplayVersion>0.6.27</ApplicationDisplayVersion>
+    <ApplicationVersion>34</ApplicationVersion>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
     <AndroidAbi Condition="'$(AndroidAbi)' == ''">android-arm64</AndroidAbi>
     <RuntimeIdentifier>$(AndroidAbi)</RuntimeIdentifier>
@@ -26,5 +26,6 @@
     <ProjectReference Include="../Core/WebUntisAuswertung.Core.csproj" />
     <MauiIcon Include="Resources/AppIcon/bkt.png" Color="#FFFFFF" />
     <MauiImage Include="Resources/Images/bkt_logo.png" BaseSize="40,40" Resize="true" />
+    <MauiImage Include="Resources/Images/open_periods.svg" BaseSize="24,24" />
   </ItemGroup>
 </Project>

@@ -30,7 +30,7 @@ Die reguläre App heißt **WebUntis-FehlzeitenMX**. Beim Wechsel von einer Versi
 
 Unter **⋮ → Einstellungen** findest du **Anmeldung**, **Klassenauswahl**, **Legende**, **App-Update** und **Impressum**. **App-Update** sucht beim Öffnen der Einstellungen nach Android-Releases auf GitHub. Wenn eine neuere ARM64-Version verfügbar ist, lädt die App die APK auf Wunsch, prüft sie und öffnet die Android-Installation. Bestätige dort das Update. Android kann beim ersten In-App-Update nach der Installationsfreigabe für Fehlzeiten MX fragen.
 
-Unter **⋮ → Offene Stunden** zeigt die App pro Stunde Datum, Uhrzeit, Klasse, Fach und die fehlenden Einträge für Abwesenheitskontrolle und Lehrstoff. Die Liste lädt beim Öffnen und lässt sich über **↻** aktualisieren.
+Das Tafel-und-Uhr-Symbol links neben **↻** wechselt zwischen der zuletzt geöffneten Fehlzeitenmatrix und **Offene Stunden**. Dasselbe Symbol findest du unter **⋮ → Offene Stunden**. Die Liste zeigt Datum, Uhrzeit, Klasse, Fach und die fehlenden Einträge. Tippe auf eine Stunde, um Lehrstoff zu speichern oder die vorhandenen Abwesenheiten anzusehen und die Kontrolle zu bestätigen. Die angezeigten Aktionen richten sich danach, welche Formulare WebUntis für diese Stunde anbietet.
 
 Beim Start und beim Zurückkehren in die App entsperrst du sie über die Android-Abfrage mit Biometrie oder deiner Displaysperre.
 
@@ -69,7 +69,7 @@ Erzeuge jede Release-APK mit `--no-incremental` in einem frischen Build-Verzeich
 
 Die APK aus einem lokalen Build liegt unter `Quellcode/Android/bin/Release/net10.0-android/android-arm64/`.
 
-Erhöhe für ein Android-Release `ApplicationVersion` und `ApplicationDisplayVersion` im Android-Projekt. Starte anschließend unter **Actions → Android-Release** den Workflow für `main`. Er baut die App, führt die Tests aus und signiert die APK mit den geschützten Secrets `WEBUNTIS_ANDROID_KEYSTORE` und `WEBUNTIS_ANDROID_KEYSTORE_PASSWORD` aus der Umgebung `android-release`. Die Signierung prüft Paket-ID, Version, ARM64 und das [Release-Zertifikat](Quellcode/Android/release-certificate.sha256).
+Erhöhe für ein Android-Release `ApplicationVersion` und `ApplicationDisplayVersion` im Android-Projekt. Starte anschließend unter **Actions → Android-Release** den Workflow für `main`. Ein Commit auf `main` mit der geänderten Android-Projektdatei und einem Titel wie `Release Android 0.6.27` startet ihn ebenfalls. Er baut die App, führt die Tests aus und signiert die APK mit den geschützten Secrets `WEBUNTIS_ANDROID_KEYSTORE` und `WEBUNTIS_ANDROID_KEYSTORE_PASSWORD` aus der Umgebung `android-release`. Die Signierung prüft Paket-ID, Version, ARM64 und das [Release-Zertifikat](Quellcode/Android/release-certificate.sha256).
 
 Das stabile Android-Release erhält einen Tag wie `android-v0.6.26` und enthält die Datei `WebUntis-FehlzeitenMX-Android-0.6.26-arm64.apk`. Das mit **Latest** markierte Windows-Release mit `v…`-Tag liefert den Installer für den Windows-Updater.
 

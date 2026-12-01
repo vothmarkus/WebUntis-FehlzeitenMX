@@ -438,25 +438,9 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
         try
         {
             var year = SchoolYears.StartYear(DateOnly.FromDateTime(DateTime.Today));
-            var reportPage = await OpenReportsAsync(progress, token);
-            if (reportPage.GlobalYear is { } shown && shown != year.ToString(CultureInfo.InvariantCulture))
-                await SelectYearAsync(year, token);
-
-            progress.Report("Offene Stunden werden aus WebUntis geladen …");
-            reload = true;
-            view.Go(OpenPeriods);
-            return await OpenPeriodReader.ReadAsync(ReadPageAsync, token)
+            await OpenPeriodsPageAsync(year, progress, token);
+            return await OpenPeriodReader.ReadAsync((action, readToken) => ReadOpenPeriodPageAsync(action, year, readToken), token)
                 ?? throw new InvalidOperationException("WebUntis hat die offenen Stunden für das aktuelle Schuljahr nicht vollständig geliefert.");
-
-            async Task<ReportState?> ReadPageAsync(string action, CancellationToken readToken)
-            {
-                if (view.Navigating) return new ReportState();
-                if (view.MainStatus == 401) throw new WebUntisSignInRequiredException();
-                if (view.MainStatus >= 400 || view.MainLoadFailed) return null;
-                var state = await CommandAsync(action, readToken, year: year);
-                if (state.Stage is "login" or "external") throw new WebUntisSignInRequiredException();
-                return state;
-            }
         }
         finally { supplements.Release(); }
     }
@@ -495,7 +479,9 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
         ReportKind kind = ReportKind.Absences, bool includeClasses = false, bool roster = false, string? exportId = null,
         string? waitForFormStamp = null, int? year = null, string? className = null, bool openBrowserLogin = false,
         AbsencePerson? absencePerson = null, DateOnly? absenceDay = null, AbsenceListEntry? absenceRow = null,
-        string? editorId = null, bool classAbsences = false, bool mobileLogin = false, LessonChoice? lesson = null)
+        string? editorId = null, bool classAbsences = false, bool mobileLogin = false, LessonChoice? lesson = null,
+        OpenPeriod? period = null, OpenPeriodAction? periodAction = null, OpenPeriodForm? originalPeriodForm = null,
+        string? periodNewContent = null)
     {
         token.ThrowIfCancellationRequested();
         if (view.RendererGone) throw new InvalidOperationException(MobileWebView.RendererMessage);
@@ -512,7 +498,9 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
             allowLandingAsSignedIn = false, openBrowserLogin, mobileLogin, mobile = true,
             targetSchoolYear = year, className, lateOnly = kind == ReportKind.Lateness,
             absencePerson, absenceDay, absenceRow, editorId, classAbsences, mobileEditor = editorId != null,
-            lesson, mobileLesson = true
+            lesson, mobileLesson = true,
+            periodKey = period?.Key, periodAction = periodAction?.ToString(),
+            periodOriginalContent = originalPeriodForm?.Content, periodAbsences = originalPeriodForm?.Absences, periodNewContent
         }, Json);
         var command = $"globalThis.{CommandName}?.({request})";
         var result = await view.EvaluateAsync($"typeof globalThis.{CommandName} === 'function' ? {command} : 'uninitialized'", token);

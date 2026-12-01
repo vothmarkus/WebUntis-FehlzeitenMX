@@ -200,10 +200,13 @@ internal sealed partial class MatrixPage : ContentPage
         heading.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
         heading.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
         heading.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        heading.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
         heading.Add(logo);
         heading.Add(brand, 1);
-        heading.Add(refresh, 2);
-        heading.Add(menu, 3);
+        openPeriodsToggle.Clicked += async (_, _) => await ToggleOpenPeriodsAsync();
+        heading.Add(openPeriodsToggle, 2);
+        heading.Add(refresh, 3);
+        heading.Add(menu, 4);
         headingHost.Add(heading);
         workspace.Add(headingHost);
 
@@ -463,11 +466,13 @@ internal sealed partial class MatrixPage : ContentPage
 
     private async Task ShowMenuAsync()
     {
-        if (ControlsLocked || menuOpen || ModalVisible) return;
+        if (ControlsLocked || menuOpen || ModalVisible ||
+            Platform.CurrentActivity is not { IsFinishing: false, IsDestroyed: false } activity) return;
         string[] actions = ["▤  Meine Klassen", "▦  Tagesmatrix", "Offene Stunden", "↓  Schüler-CSV speichern …", "⚙  Einstellungen"];
         menuOpen = true;
         int action;
-        try { action = await ChooseAsync("Fehlzeiten MX", actions); }
+        using var items = new MainMenuAdapter(activity, actions);
+        try { action = await ShowDialogAsync("Fehlzeiten MX", null, null, lifetime.Token, adapter: items); }
         finally { menuOpen = false; }
 
         if (locked) return;
@@ -522,6 +527,7 @@ internal sealed partial class MatrixPage : ContentPage
     {
         if (next != section)
         {
+            if (next == Section.OpenPeriods) sectionBeforeOpenPeriods = section;
             section = next;
             SetHeadingCollapsed(false, animate: false);
             if (transfer == null) status.Text = "";
@@ -1262,7 +1268,8 @@ internal sealed partial class MatrixPage : ContentPage
         ? Task.CompletedTask : ShowDialogAsync(title, null, message, lifetime.Token);
 
     private async Task<int> ShowDialogAsync(string title, string[]? items, string? message, CancellationToken token,
-        string closeLabel = "Schließen")
+        string closeLabel = "Schließen", global::Android.Widget.IListAdapter? adapter = null,
+        string? acceptLabel = null, global::Android.Views.View? content = null)
     {
         if (locked || token.IsCancellationRequested || activeDialog != null ||
             Platform.CurrentActivity is not { IsFinishing: false, IsDestroyed: false } activity) return -1;
@@ -1270,8 +1277,11 @@ internal sealed partial class MatrixPage : ContentPage
         using var builder = new NativeDialog.Builder(activity);
         builder.SetTitle(title);
         builder.SetNegativeButton(closeLabel, (_, _) => result.TrySetResult(-1));
-        if (items != null) builder.SetItems(items, (_, args) => result.TrySetResult(args.Which));
-        else builder.SetMessage(message);
+        if (acceptLabel != null) builder.SetPositiveButton(acceptLabel, (_, _) => result.TrySetResult(0));
+        if (content != null) builder.SetView(content);
+        if (adapter != null) builder.SetAdapter(adapter, (_, args) => result.TrySetResult(args.Which));
+        else if (items != null) builder.SetItems(items, (_, args) => result.TrySetResult(args.Which));
+        else if (message != null) builder.SetMessage(message);
         using var dialog = builder.Create();
         if (dialog == null) return -1;
         activeDialog = dialog;
@@ -1313,6 +1323,7 @@ internal sealed partial class MatrixPage : ContentPage
         signIn.IsVisible = !restoring && !hasClasses;
         chooseClasses.IsVisible = !restoring && hasClasses;
         menu.IsEnabled = signIn.IsEnabled = chooseClasses.IsEnabled = !ControlsLocked;
+        UpdateOpenPeriodsToggle(periodsVisible);
         refresh.IsVisible = !restoring && CanLoadView();
         refresh.IsEnabled = !ControlsLocked && !VisibleTransfer;
         SemanticProperties.SetDescription(refresh, sessionReady ? "Aktualisieren" : "Zum Aktualisieren bei WebUntis anmelden");

@@ -96,11 +96,18 @@ function reportCommand(request) {
         const target = topTarget(activeYearSelector);
         return { ...state, schoolYearX: target?.x, schoolYearY: target?.y };
     }
-    if (request.action === "openPeriods" || request.action === "nextOpenPeriods") {
+    if (["openPeriods", "nextOpenPeriods", "openPeriodAction"].includes(request.action)) {
         if (documents.some(loginForm) || loginRoute) return { stage: "login" };
         if (location.pathname.replace(/\/$/, "") !== "/open-periods") return {};
         if (globalYear && globalYear !== String(request.targetSchoolYear)) return { stage: "wrongYear" };
         return readOpenPeriods();
+    }
+    if (["openPeriodForm", "fillOpenPeriodContent", "submitOpenPeriodForm"].includes(request.action)) {
+        if (documents.some(loginForm) || loginRoute) return { stage: "login" };
+        if (globalYear && globalYear !== String(request.targetSchoolYear)) return { stage: "wrongYear" };
+        if (request.periodAction === "Content") return openPeriodTeachingForm();
+        if (request.periodAction === "Attendance") return openPeriodAttendanceForm();
+        return {};
     }
     if (request.action === 'schoolPeriods') {
         if (documents.some(loginForm)) return { stage: 'login' };
@@ -141,21 +148,134 @@ function reportCommand(request) {
             if (resultRows.length === 0 && !visible(table.querySelector("tbody tr.ant-table-placeholder"))) return {};
             if (!Number.isInteger(number) || number < 1 || resultRows.some(row => row.cells.length !== headers.length)) return {};
 
-            const hasAction = (cell, caption) => [...cell.querySelectorAll('button,a,[role="button"]')].some(control =>
-                visible(control) && clean(control.innerText || control.getAttribute("aria-label")) === caption);
-            const rows = resultRows.map(({cells}) => ({
-                dateAndTime: clean(cells[date].innerText),
-                className: clean(cells[className].innerText),
-                subject: clean(cells[subject].innerText),
-                attendanceMissing: hasAction(cells[attendance], "Prüfen"),
-                contentMissing: hasAction(cells[content], "Eingeben")
-            }));
-            const key = JSON.stringify(resultRows.map((row, i) => row.getAttribute("data-row-key") ?? rows[i]));
+            const items = resultRows.map(row => {
+                const cells = row.cells;
+                const dateAndTime = clean(cells[date].innerText);
+                const name = clean(cells[className].innerText);
+                const subjectName = clean(cells[subject].innerText);
+                const id = row.getAttribute("data-row-key");
+                const key = id ? JSON.stringify([id, dateAndTime, name, subjectName]) : "";
+                const check = openPeriodControl(cells[attendance], /^Prüfen$/i);
+                const attendanceControl = check ?? openPeriodControl(cells[attendance],
+                    /^(?:Abwesenheiten (?:ansehen|anzeigen)|Abwesenheitskontrolle anzeigen|Geprüft|Anzeigen|Details)$/i) ??
+                    openPeriodControl(row, /^(?:Klassenbuch öffnen|Stunde im Klassenbuch öffnen)$/i);
+                const contentControl = openPeriodControl(cells[content], /^Eingeben$/i);
+                return {
+                    row: { key, dateAndTime, className: name, subject: subjectName,
+                        attendanceMissing: !!openPeriodControl(cells[attendance], /^Prüfen$/i, true),
+                        contentMissing: !!openPeriodControl(cells[content], /^Eingeben$/i, true),
+                        attendanceAction: !!attendanceControl },
+                    attendanceControl, contentControl
+                };
+            });
+            if (request.action === "openPeriodAction") {
+                const matches = items.filter(item => item.row.key && item.row.key === request.periodKey);
+                if (matches.length !== 1) return {};
+                const control = request.periodAction === "Content" ? matches[0].contentControl : matches[0].attendanceControl;
+                return openPeriodTarget(control);
+            }
+            const rows = items.map(item => item.row);
+            const key = JSON.stringify(rows.map(row => row.key || row));
             return { openPeriods: { number, key, hasNext: !!next, rows } };
         }
         const notice = clean(document.querySelector('main,[role="main"]')?.innerText).slice(0, 800);
         return /keine berechtigung|zugriff verweigert|nicht berechtigt|keine zugriffsrechte/i.test(notice)
             ? { stage: "denied" } : {};
+    }
+
+    function openPeriodControl(scope, label, includeDisabled = false) {
+        const controls = [...scope.querySelectorAll('button,a,[role="button"],input[type="button"],input[type="submit"]')]
+            .filter(control => visible(control) && (includeDisabled || !control.disabled && control.getAttribute("aria-disabled") !== "true") &&
+                [control.value, control.innerText, control.getAttribute("aria-label"), control.title].some(text => label.test(clean(text))));
+        const matches = controls.filter(control => !controls.some(child => child !== control && control.contains(child)));
+        return matches.length === 1 ? matches[0] : null;
+    }
+
+    function openPeriodTarget(control) {
+        const target = control ? pointerTarget(control) : null;
+        return { openPeriodX: target?.x, openPeriodY: target?.y };
+    }
+
+    function openPeriodTeachingForm() {
+        if (location.pathname.replace(/\/$/, "") !== "/open-periods") return {};
+        const fields = [...document.querySelectorAll("textarea")].filter(field => visible(field) &&
+            [field.placeholder, field.getAttribute("aria-label"), ...[...(field.labels || [])].map(label => label.innerText)]
+                .some(label => /^Lehrstoff(?: (?:hier )?(?:eingeben|eintragen))?$/i.test(clean(label))));
+        if (fields.length !== 1) return {};
+        const field = fields[0];
+        let scope = field.parentElement;
+        const close = /^(?:Abbrechen|Schließen)$/i;
+        const save = /^Speichern$/i;
+        while (scope && scope !== document.body && !(openPeriodControl(scope, close, true) && openPeriodControl(scope, save, true)))
+            scope = scope.parentElement;
+        if (!scope || scope === document.body) return {};
+
+        if (request.action === "fillOpenPeriodContent") {
+            if (field.disabled || field.readOnly || field.value !== request.periodOriginalContent ||
+                typeof request.periodNewContent !== "string") return {};
+            if (field.maxLength >= 0 && request.periodNewContent.length > field.maxLength)
+                return { error: "Der Lehrstoff überschreitet die in WebUntis erlaubte Textlänge." };
+            const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+            if (!setter) return {};
+            setter.call(field, request.periodNewContent);
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+            return { openPeriodInputSet: true };
+        }
+        const button = openPeriodControl(scope, save);
+        if (request.action === "submitOpenPeriodForm")
+            return typeof request.periodNewContent === "string" && field.value === request.periodNewContent ? openPeriodTarget(button) : {};
+        return { openPeriodForm: { content: field.value, absences: [], canSubmit: !!button, hasSubmitControl: true } };
+    }
+
+    function openPeriodAttendanceForm() {
+        // The confirmation belongs to the class register opened by the selected row.
+        const confirm = /^(?:Abwesenheiten (?:kontrolliert|bestätigen)|Abwesenheitskontrolle (?:bestätigen|abschließen)|Anwesenheit bestätigen)$/i;
+        const scopeName = /^(?:Abwesenheiten|Abwesende(?: Schüler[*·: ]?innen)?|Abwesenheitskontrolle)(?:\s*\(?\d+\)?)?$/i;
+        const noEntries = /^(?:Keine (?:eingetragenen )?(?:Abwesenheiten|Abwesenden|abwesenden Schüler[*·: ]?innen)|Alle (?:Schüler[*·: ]?innen )?anwesend)[.!]?$/i;
+        const isName = caption => /^(?:Name|Schüler(?:[*/·: ]?innen?)?)$/i.test(caption);
+        const isAbsenceTable = captions => captions.some(isName) &&
+            (captions.some(col => /^(?:Abwesenheitsgrund|Abwesenheit)$/i.test(col)) ||
+                (captions.some(col => /^(?:Beginn(?:zeit)?|Start(?:zeit)?|Von)$/i.test(col)) &&
+                    captions.some(col => /^(?:Ende|Endzeit|Bis)$/i.test(col))));
+        const documentsWithAttendance = [];
+        for (const doc of documents) {
+            const main = doc.querySelector('main,[role="main"]') ?? doc.body;
+            if (!main) continue;
+            const button = openPeriodControl(main, confirm);
+            const hasSubmitControl = !!openPeriodControl(main, confirm, true);
+            const headings = [...main.querySelectorAll('h1,h2,h3,h4,h5,legend,[role="heading"]')].filter(node =>
+                visible(node) && scopeName.test(clean(node.innerText)) && !node.closest('nav,[role="navigation"]'));
+            if (main.querySelector('.ant-spin-spinning,[aria-busy="true"]')) continue;
+            const tables = [...main.querySelectorAll('table,[role="table"],[role="grid"]')].filter(visible)
+                .flatMap(table => {
+                    const rows = [...table.querySelectorAll('tr,[role="row"]')].filter(visible);
+                    for (const [index, row] of rows.entries()) {
+                        const columns = [...row.querySelectorAll('th,td,[role="columnheader"],[role="cell"],[role="gridcell"]')]
+                            .map(col => clean(col.innerText));
+                        if (isAbsenceTable(columns)) return [{ columns, rows: rows.slice(index + 1) }];
+                    }
+                    return [];
+                });
+            if (!hasSubmitControl && !headings.length && !tables.length) continue;
+            const absences = tables.flatMap(({ rows, columns }) => rows.flatMap(row => {
+                    const cells = [...row.querySelectorAll('td,[role="cell"],[role="gridcell"]')];
+                    if (cells.length !== columns.length || row.matches(".ant-table-placeholder")) return [];
+                    const values = cells.map((cell, index) => columns[index] &&
+                        !/^(?:Aktionen?|Bearbeiten|Löschen)$/i.test(columns[index]) ? clean(cell.innerText) : "").filter(Boolean);
+                    return values.length ? [values.join(" · ")] : [];
+                }));
+            const empty = [...main.querySelectorAll('p,span,[role="status"],.ant-empty-description')].some(node =>
+                visible(node) && noEntries.test(clean(node.innerText)));
+            const zero = headings.some(heading => /\b0\)?$/.test(clean(heading.innerText))) ||
+                [...main.querySelectorAll('span,[aria-label]')].some(node => visible(node) &&
+                    /^(?:Abwesende Schüler[*·: ]?innen|Abwesenheiten)\s*\(?0\)?$/i.test(clean(node.innerText || node.getAttribute("aria-label"))));
+            if (tables.length || empty || zero) documentsWithAttendance.push({ absences, button, hasSubmitControl });
+        }
+        if (documentsWithAttendance.length !== 1) return {};
+        const { absences, button, hasSubmitControl } = documentsWithAttendance[0];
+        if (request.action === "submitOpenPeriodForm")
+            return JSON.stringify(absences) === JSON.stringify(request.periodAbsences) ? openPeriodTarget(button) : {};
+        return { openPeriodForm: { content: null, absences, canSubmit: !!button, hasSubmitControl } };
     }
 
     if (['lessonList', 'openLessonReport', 'lessonBack', 'prepareLessonExport', 'lessonExportFallback'].includes(request.action))

@@ -2,6 +2,10 @@ name: Android-Release
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - Quellcode/Android/WebUntisFehlzeitenMX.Android.csproj
 
 permissions:
   contents: read
@@ -12,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release Android '))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -110,6 +114,7 @@ jobs:
             --target "$GITHUB_SHA" --latest=false --title "WebUntis-FehlzeitenMX Android $version" --notes-file - <<'NOTES'
           Signierte ARM64-APK für die reguläre Android-App.
 
-          Unter **⋮ → Offene Stunden** siehst du Unterricht mit fehlender Abwesenheitskontrolle oder fehlendem Lehrstoff.
+          Öffne **Offene Stunden** über das Tafel-und-Uhr-Symbol neben **Aktualisieren** oder über das Menü.
+          Tippe auf eine Stunde, um Lehrstoff einzutragen oder vorhandene Abwesenheiten anzusehen und die Kontrolle zu bestätigen.
           Hinweise zum einmaligen Schlüsselwechsel stehen in der [Anleitung](https://github.com/vothmarkus/WebUntis-FehlzeitenMX#android-app).
           NOTES

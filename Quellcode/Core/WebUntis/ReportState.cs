@@ -66,6 +66,10 @@ internal sealed class ReportState
     public AbsenceTimeRow[] Times { get; set; } = [];
     public OpenPeriodPage? OpenPeriods { get; set; }
     public bool OpenPeriodsAdvanced { get; set; }
+    public double? OpenPeriodX { get; set; }
+    public double? OpenPeriodY { get; set; }
+    public OpenPeriodForm? OpenPeriodForm { get; set; }
+    public bool OpenPeriodInputSet { get; set; }
     public PeriodRow[] Periods { get; set; } = [];
     public LessonChoice[] Lessons { get; set; } = [];
     public Student[] Classes { get; set; } = [];

@@ -4,10 +4,11 @@ using System.Globalization;
 namespace WebUntisAuswertung.Core;
 
 internal sealed record OpenPeriod(DateOnly Day, TimeOnly Start, TimeOnly End, string ClassName, string Subject,
-    bool AttendanceMissing, bool ContentMissing)
+    bool AttendanceMissing, bool ContentMissing, string Key = "", bool AttendanceAction = false)
 {
     public string DateLabel => Day.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
     public string TimeLabel => $"{Start:HH:mm}–{End:HH:mm}";
+    public string Caption => $"{ClassName} · {Subject}\n{DateLabel} · {TimeLabel}";
     public string Missing => (AttendanceMissing, ContentMissing) switch
     {
         (true, true) => "Abwesenheitskontrolle und Lehrstoff",
@@ -26,7 +27,8 @@ internal sealed record OpenPeriod(DateOnly Day, TimeOnly Start, TimeOnly End, st
 
 internal sealed record OpenPeriodPage(int Number, string Key, bool HasNext, OpenPeriodRow[] Rows);
 
-internal sealed record OpenPeriodRow(string DateAndTime, string ClassName, string Subject, bool AttendanceMissing, bool ContentMissing)
+internal sealed record OpenPeriodRow(string DateAndTime, string ClassName, string Subject, bool AttendanceMissing, bool ContentMissing,
+    string Key = "", bool AttendanceAction = false)
 {
     public OpenPeriod? Parse()
     {
@@ -35,7 +37,7 @@ internal sealed record OpenPeriodRow(string DateAndTime, string ClassName, strin
             range.Split(['-', '–', '—'], StringSplitOptions.TrimEntries) is not [var from, var to] ||
             CsvReport.ReadTime(from) is not { } start || CsvReport.ReadTime(to) is not { } end || start >= end)
             return null;
-        return new OpenPeriod(day, start, end, ClassName, Subject, AttendanceMissing, ContentMissing);
+        return new OpenPeriod(day, start, end, ClassName, Subject, AttendanceMissing, ContentMissing, Key, AttendanceAction);
     }
 }
 
@@ -45,6 +47,45 @@ internal static class OpenPeriodReader
         Func<string, CancellationToken, Task<ReportState?>> command, CancellationToken token)
     {
         var entries = new List<OpenPeriod>();
+        var invalid = false;
+        var completed = await VisitPagesAsync(command, AddEntries, token);
+        return completed && !invalid ? entries.OrderByDescending(row => row.Day).ThenByDescending(row => row.Start)
+            .ThenBy(row => row.ClassName, StringComparer.CurrentCultureIgnoreCase).ToArray() : null;
+
+        bool AddEntries(OpenPeriodPage page)
+        {
+            foreach (var row in page.Rows.Where(row => row.AttendanceMissing || row.ContentMissing))
+            {
+                if (row.Parse() is not { } period)
+                {
+                    invalid = true;
+                    return true;
+                }
+                entries.Add(period);
+            }
+            return false;
+        }
+    }
+
+    public static async Task<OpenPeriod?> FindAsync(OpenPeriod expected,
+        Func<string, CancellationToken, Task<ReportState?>> command, CancellationToken token)
+    {
+        if (expected.Key.Length == 0) return null;
+        OpenPeriod? result = null;
+        var completed = await VisitPagesAsync(command, page =>
+        {
+            if (page.Rows.Where(row => row.Key == expected.Key).ToArray() is [var row] && row.Parse() is { } match &&
+                match.Day == expected.Day && match.Start == expected.Start && match.End == expected.End &&
+                match.ClassName == expected.ClassName && match.Subject == expected.Subject)
+                result = match;
+            return result != null;
+        }, token);
+        return completed ? result : null;
+    }
+
+    private static async Task<bool> VisitPagesAsync(
+        Func<string, CancellationToken, Task<ReportState?>> command, Func<OpenPeriodPage, bool> stop, CancellationToken token)
+    {
         var waiting = Stopwatch.StartNew();
         var expectedPage = 1;
         string? previousKey = null;
@@ -53,20 +94,14 @@ internal static class OpenPeriodReader
         {
             token.ThrowIfCancellationRequested();
             var state = await command("openPeriods", token);
-            if (state == null || state.Stage is "login" or "external" or "denied" or "wrongYear") return null;
+            if (state == null || state.Stage is "login" or "external" or "denied" or "wrongYear") return false;
             if (state.OpenPeriods is { } page && page.Number == expectedPage && page.Key != previousKey)
             {
                 // Wait for the table to settle after navigation or a page change.
                 if (page.Key == observedKey)
                 {
-                    foreach (var row in page.Rows.Where(row => row.AttendanceMissing || row.ContentMissing))
-                    {
-                        if (row.Parse() is not { } period) return null;
-                        entries.Add(period);
-                    }
-                    if (!page.HasNext) return entries.OrderByDescending(row => row.Day).ThenByDescending(row => row.Start)
-                        .ThenBy(row => row.ClassName, StringComparer.CurrentCultureIgnoreCase).ToArray();
-                    if (await command("nextOpenPeriods", token) is not { OpenPeriodsAdvanced: true }) return null;
+                    if (stop(page) || !page.HasNext) return true;
+                    if (await command("nextOpenPeriods", token) is not { OpenPeriodsAdvanced: true }) return false;
                     expectedPage++;
                     previousKey = page.Key;
                     observedKey = null;
@@ -77,6 +112,6 @@ internal static class OpenPeriodReader
             else observedKey = null;
             await Task.Delay(180, token);
         }
-        return null;
+        return false;
     }
 }
