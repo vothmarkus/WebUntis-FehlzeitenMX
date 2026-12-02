@@ -1,10 +1,12 @@
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using WebUntisAuswertung.Core;
 
 namespace WebUntisAuswertung;
+
+internal sealed record OpenPeriodDraft(OpenPeriod Period, string Content);
+internal sealed record SavedOpenPeriods(int Year, DateTimeOffset? FetchedAt, OpenPeriod[] Periods, OpenPeriodDraft[] Drafts);
 
 internal sealed class MatrixCache(string appFolder) : IDisposable
 {
@@ -69,7 +71,7 @@ internal sealed class MatrixCache(string appFolder) : IDisposable
         finally { CryptographicOperations.ZeroMemory(secret); }
     }
 
-    public async Task<AttendanceMatrix?> ReadAsync(string name, ReportRange range, bool schoolYear, CancellationToken token)
+    public async Task<(AttendanceMatrix Matrix, MatrixData Data)?> ReadAsync(string name, ReportRange range, bool schoolYear, CancellationToken token)
     {
         if (key is not { } encryptionKey) return null;
         var path = FilePath(name, range, schoolYear);
@@ -84,35 +86,57 @@ internal sealed class MatrixCache(string appFolder) : IDisposable
         return await Task.Run(() =>
         {
             token.ThrowIfCancellationRequested();
-            var data = Unseal(packet, encryptionKey, Path.GetFileName(path));
+            var data = Unseal<MatrixData>(packet, encryptionKey, Path.GetFileName(path));
             if (!StringComparer.OrdinalIgnoreCase.Equals(data.ClassName, name) || data.Range?.IsValid() != true ||
                 data.Range.From != range.From || (schoolYear ? data.Range.To > range.To : data.Range.To != range.To) ||
                 data.FetchedAt == default || string.IsNullOrWhiteSpace(data.ClassId) ||
                 data.Students == null || data.Reports == null || data.AbsenceNotes == null || data.SchoolPeriods == null)
                 throw new InvalidDataException("Der gespeicherte Datenstand passt nicht zur gewählten Klasse und zum Zeitraum.");
-            return data.Build();
+            return (data.Build(), data);
         }, token);
     }
 
-    public async Task SaveAsync(MatrixData data, ReportRange? schoolYearRange, CancellationToken token)
+    public async Task<SavedOpenPeriods?> ReadOpenPeriodsAsync(int year, CancellationToken token)
+    {
+        if (key is not { } encryptionKey) return null;
+        var path = OpenPeriodsPath(year);
+        var packet = await ReadFileAsync(path, token);
+        if (packet == null) return null;
+        return await Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            var data = Unseal<SavedOpenPeriods>(packet, encryptionKey, Path.GetFileName(path));
+            if (data.Year != year || data.FetchedAt == default(DateTimeOffset) || data.Periods == null ||
+                data.Drafts == null || data.Periods.Any(period => period == null || period.Key == null ||
+                    period.ClassName == null || period.Subject == null || period.Start >= period.End ||
+                    !period.ContentMissing && !period.AttendanceMissing) ||
+                data.Drafts.Any(draft => draft?.Period is not { Key.Length: > 0 } || string.IsNullOrWhiteSpace(draft.Content)))
+                throw new InvalidDataException("Die gespeicherten offenen Stunden haben ein ungültiges Format.");
+            return data;
+        }, token);
+    }
+
+    public Task SaveOpenPeriodsAsync(SavedOpenPeriods data, CancellationToken token) =>
+        SavePacketAsync(OpenPeriodsPath(data.Year), data, token);
+
+    public Task SaveAsync(MatrixData data, ReportRange? schoolYearRange, CancellationToken token)
+    {
+        var path = schoolYearRange is { } year ? FilePath(data.ClassName, year, schoolYear: true) : FilePath(data.ClassName, data.Range);
+        return SavePacketAsync(path, data, token);
+    }
+
+    private async Task SavePacketAsync<T>(string path, T data, CancellationToken token)
     {
         if (key is not { } encryptionKey) return;
-        var path = schoolYearRange is { } year ? FilePath(data.ClassName, year, schoolYear: true) : FilePath(data.ClassName, data.Range);
         var clear = await Task.Run(() => JsonSerializer.SerializeToUtf8Bytes(data), token);
         try
         {
             if (clear.Length > MaxFileSize - Magic.Length - NonceSize - TagSize)
-                throw new IOException("Die Matrix ist zu groß für den Datenspeicher.");
+                throw new IOException("Der Datenstand ist zu groß für den Datenspeicher.");
             var packet = await Task.Run(() => Seal(clear, encryptionKey, Path.GetFileName(path)), token);
             await ReplaceAsync(path, packet, token);
         }
         finally { CryptographicOperations.ZeroMemory(clear); }
-    }
-
-    public void ForgetClass(string name)
-    {
-        if (!Directory.Exists(folder)) return;
-        foreach (var path in Directory.EnumerateFiles(folder, ClassPrefix(name) + "-*.bin")) File.Delete(path);
     }
 
     public async Task ClearAsync()
@@ -150,7 +174,7 @@ internal sealed class MatrixCache(string appFolder) : IDisposable
         return packet;
     }
 
-    private static MatrixData Unseal(byte[] packet, byte[] encryptionKey, string filename)
+    private static T Unseal<T>(byte[] packet, byte[] encryptionKey, string filename) where T : class
     {
         var start = Magic.Length + NonceSize + TagSize;
         if (packet.Length <= start || !packet.AsSpan(0, Magic.Length).SequenceEqual(Magic))
@@ -161,7 +185,7 @@ internal sealed class MatrixCache(string appFolder) : IDisposable
             using var aes = new AesGcm(encryptionKey, TagSize);
             aes.Decrypt(packet.AsSpan(Magic.Length, NonceSize), packet.AsSpan(start),
                 packet.AsSpan(Magic.Length + NonceSize, TagSize), clear, Encoding.ASCII.GetBytes(filename));
-            return JsonSerializer.Deserialize<MatrixData>(clear) ?? throw new InvalidDataException("Der gespeicherte Datenstand ist leer.");
+            return JsonSerializer.Deserialize<T>(clear) ?? throw new InvalidDataException("Der gespeicherte Datenstand ist leer.");
         }
         finally { CryptographicOperations.ZeroMemory(clear); }
     }
@@ -201,6 +225,8 @@ internal sealed class MatrixCache(string appFolder) : IDisposable
 
     private string FilePath(string name, ReportRange range, bool schoolYear = false) => Path.Combine(folder, ClassPrefix(name) + "-" +
         Hash(FormattableString.Invariant($"{range.From:yyyyMMdd}/{range.To:yyyyMMdd}/{schoolYear}")) + ".bin");
+
+    private string OpenPeriodsPath(int year) => Path.Combine(folder, FormattableString.Invariant($"offene-stunden-{year}.bin"));
 
     private static string ClassPrefix(string name) => Hash(name.Trim().Normalize().ToUpperInvariant());
     private static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));

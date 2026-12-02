@@ -957,8 +957,8 @@ function reportCommand(request) {
         Object.assign(editor, size, { dialog: current });
 
         doc.addEventListener("click", onButton, true);
+        doc.addEventListener("keydown", onEditorKey, true);
         if (mobile) {
-            doc.addEventListener("keydown", onEditorKey, true);
             form.addEventListener("pointerdown", onSelectField, true);
             form.addEventListener("focusin", onSelectField, true);
         }
@@ -1130,7 +1130,7 @@ function reportCommand(request) {
             if (!button || !current.contains(button) || !enabled(button)) return;
             const label = clean(button.textContent || button.getAttribute("aria-label") || button.title || button.value).replace(/^●\s*/, "");
             if (/^speichern$/i.test(label)) onSave();
-            if (mobile && (/^(schließen|abbrechen)$/i.test(label) || button.classList.contains("dijitDialogCloseIcon")))
+            if (/^(schließen|abbrechen)$/i.test(label) || button.classList.contains("dijitDialogCloseIcon"))
                 clearSaveRequest();
         }
 
@@ -1144,9 +1144,8 @@ function reportCommand(request) {
         }
 
         function onSave() {
-            if (editor.saveRequested && !mobile) return;
             editor.saveRequested = true;
-            if (mobile) editor.requestedStatus = selectedExcuseStatus();
+            editor.requestedStatus = selectedExcuseStatus();
             notify("save");
         }
 
@@ -1181,8 +1180,8 @@ function reportCommand(request) {
                 observer.disconnect();
                 resizeObserver.disconnect();
                 doc.removeEventListener("click", onButton, true);
+                doc.removeEventListener("keydown", onEditorKey, true);
                 if (mobile) {
-                    doc.removeEventListener("keydown", onEditorKey, true);
                     form.removeEventListener("pointerdown", onSelectField, true);
                     form.removeEventListener("focusin", onSelectField, true);
                     doc.body?.removeAttribute("data-fehlzeiten-mx-excuse-mobile");

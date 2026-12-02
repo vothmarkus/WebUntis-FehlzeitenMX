@@ -12,13 +12,17 @@ Ab Version 2.7 prüft die App beim ersten Öffnen der Einstellungen, ob es auf G
 
 Melde dich unter **Einstellungen** bei WebUntis an und wähle deine Klassen. In der **Tagesmatrix** zeigt ein Klick auf eine Zelle die Details zum gewählten Tag. Das rote **×** neben dem Ladebalken bricht eine laufende Übertragung ab. Eine Schülerliste wird beim ausdrücklich gewählten CSV-Export geschrieben.
 
-Auf der **Startseite** öffnet ein Doppelklick auf eine Fehlzeit oder Verspätung direkt den WebUntis-Dialog. Bei mehreren bearbeitbaren Einträgen kannst du einen aus dem Menü auswählen. Ein Rechtsklick öffnet die Auswahl ebenfalls. Nach dem Speichern lädt die App die betroffene Klasse neu und aktualisiert die Tagesdetails. Mit **−** und **+** am rechten Rand der Überschrift klappst du die Matrix ein und aus.
+Auf der **Startseite** öffnet ein Doppelklick auf eine Fehlzeit oder Verspätung den WebUntis-Dialog. Bei mehreren Einträgen öffnet sich die Auswahl, die du auch per Rechtsklick erreichst. **Schließen** führt dich direkt zur vorhandenen Matrix zurück. Nach **Speichern** liest die App im Hintergrund die Fehlzeiten und Verspätungen der betroffenen Tage und aktualisiert die Matrix. Falls die Tagesdaten nicht zum vorhandenen Stand passen, lädt sie die Berichte für diese Klasse. Das **↻** an einer Matrix aktualisiert die Klasse. **Alle Klassen aktualisieren** ruft die gesamte Startseite ab. Mit **−** und **+** klappst du eine Matrix ein und aus.
+
+Unter **Offene Stunden** lädt **Aktualisieren** die Stunden, für die Lehrstoff oder Abwesenheitskontrolle fehlen. Beim Reiterwechsel erscheint der vorhandene Stand. Per Doppelklick auf eine Stunde oder über **Lehrstoff eintragen** öffnest du das Eingabefenster sofort. Über **Abwesenheiten ansehen** prüfst du die in WebUntis eingetragenen Abwesenheiten und kannst die Kontrolle bestätigen. Speichern läuft im Hintergrund und gleicht die gewählte Stunde ab. Bei einem Konflikt mit bereits eingetragenem Lehrstoff findest du deinen Text unter **Lehrstoffentwürfe**.
+
+Die Windows-App öffnet das Berichtsformular und die offenen Stunden direkt in WebUntis. Sobald WebUntis einen fertigen CSV-Link liefert, überträgt die App die Datei und kann parallel den nächsten Bericht anfordern.
 
 ## Datenschutzmodus
 
-**Daten auf dem Gerät speichern** ist beim ersten Start deaktiviert. Nach der Aktivierung verschlüsselt die App vollständige Matrizen samt Tagesdetails und Abrufdatum mit AES-256-GCM. Beim Programmstart leitet sie den Schlüssel über einen gerätegebundenen Windows-Hello-Passkey ab. Die Funktion benötigt ein aktuelles Windows 11 ab 24H2 mit PRF-Unterstützung für Windows Hello.
+**Daten auf dem Gerät speichern** ist beim ersten Start deaktiviert. Nach der Aktivierung verschlüsselt die App vollständige Matrizen, Tagesdetails, offene Stunden und Lehrstoffentwürfe mit AES-256-GCM. Beim Programmstart leitet sie den Schlüssel über einen gerätegebundenen Windows-Hello-Passkey ab. Die Funktion benötigt ein aktuelles Windows 11 ab 24H2 mit PRF-Unterstützung für Windows Hello.
 
-Gespeicherte Matrizen erscheinen nach dem Entsperren mit Datum und Uhrzeit des letzten Abrufs. Die App aktualisiert den geöffneten Bereich im Hintergrund alle fünf Minuten, solange eine WebUntis-Sitzung verfügbar ist. Nach einem Abbruch lässt sich die Aktualisierung durch erneutes Öffnen der Matrix oder über **Aktualisieren** wieder aufnehmen. Beim Deaktivieren der Option oder beim Abmelden löscht die App die gespeicherten Matrizen.
+Gespeicherte Stände erscheinen nach dem Entsperren mit Datum und Uhrzeit des letzten Abrufs. Bei verfügbarer WebUntis-Sitzung prüft die App alle fünf Minuten die sichtbare Klasse oder den geöffneten Zeitraum der Tagesmatrix. Unter **Offene Stunden** startest du den Abruf über **Aktualisieren**. Beim Deaktivieren der Option oder beim Abmelden löscht die App den Datenspeicher.
 
 Die [Kurzanleitung](README.txt) und die [Installations- und Buildhinweise](Start-hier.txt) liegen auch dem Setup bei.
 

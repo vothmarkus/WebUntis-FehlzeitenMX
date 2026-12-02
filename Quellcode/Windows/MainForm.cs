@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using WebUntisAuswertung.Core;
@@ -9,6 +10,7 @@ namespace WebUntisAuswertung;
 internal sealed partial class MainForm : Form
 {
     private static readonly StringComparer ClassComparer = StringComparer.OrdinalIgnoreCase;
+    private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(5);
     private static readonly ReportRange ShownSchoolYear = new(new DateOnly(2026, 8, 31), new DateOnly(2027, 7, 18));
     private static readonly Version InstalledVersion = UpdateRelease.Normalize(typeof(MainForm).Assembly.GetName().Version!);
     private static readonly string DisplayVersion = UpdateRelease.VersionLabel(InstalledVersion);
@@ -26,6 +28,7 @@ internal sealed partial class MainForm : Form
     private readonly Dictionary<string, MatrixView> homeViews = new(ClassComparer);
     private readonly HashSet<string> loadedHome = new(ClassComparer);
     private readonly Dictionary<string, AttendanceMatrix> schoolYearMatrices = new(ClassComparer);
+    private readonly ConditionalWeakTable<AttendanceMatrix, MatrixData> matrixSources = new();
     private readonly DetailsView homeDetails = new();
     private ContextMenuStrip? homeAbsenceMenu;
     private CancellationTokenSource? absencePreload;
@@ -57,7 +60,7 @@ internal sealed partial class MainForm : Form
     private readonly CheckBox storeData = new() { Text = "Daten auf dem Gerät speichern", AutoSize = true };
     private readonly Label storageStatus = new() { AutoSize = true, ForeColor = AppTheme.Muted, MaximumSize = new Size(410, 0) };
     private readonly Button unlockStore = ActionButton("Datenspeicher entsperren …");
-    private readonly System.Windows.Forms.Timer autoUpdate = new() { Interval = 5 * 60 * 1000 };
+    private readonly System.Windows.Forms.Timer autoUpdate = new() { Interval = (int)RefreshInterval.TotalMilliseconds };
     private readonly ComboBox schoolYearPicker = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 245, AccessibleName = "Schuljahr auswählen" };
     private readonly Label schoolYearPeriod = new() { AutoSize = true, ForeColor = AppTheme.Muted };
     private readonly CheckBox showLegend = new() { Text = "Legende anzeigen", AutoSize = true };
@@ -75,6 +78,8 @@ internal sealed partial class MainForm : Form
     private ReportRange schoolYear;
     private CancellationTokenSource? running;
     private bool backgroundRefresh;
+    private bool syncingExcuse;
+    private Func<CancellationToken, IProgress<string>, Task>? pendingExcuseRefresh;
     private Task? backgroundTask;
     private int waitingForBackground;
     private bool closing;
@@ -87,6 +92,7 @@ internal sealed partial class MainForm : Form
     private bool checkedUpdateOnce;
     private UpdateRelease? availableUpdate;
     private string? openedMyClass;
+    private string? selectedHomeClass;
     private MatrixRequest? matrixRequest;
 
     internal MainForm(string appFolder)
@@ -194,34 +200,48 @@ internal sealed partial class MainForm : Form
             PositionHeader();
             await StartAsync();
         };
+        var previousTab = tabs.SelectedTab;
         tabs.SelectedIndexChanged += async (_, _) =>
         {
             PositionHeader();
-            if (matrixCache.IsOpen && running != null) refreshOnIdle = true;
+            var fromOpenPeriods = previousTab == openPeriodsPage;
+            previousTab = tabs.SelectedTab;
+            if (matrixCache.IsOpen && running != null && !fromOpenPeriods && tabs.SelectedTab != openPeriodsPage)
+                refreshOnIdle = true;
             if (running == null) ShowPageStatus();
             if (tabs.SelectedTab == settingsPage && !checkedUpdateOnce) await CheckForUpdateAsync();
+            if (tabs.SelectedTab == openPeriodsPage)
+            {
+                refreshOnIdle = false;
+                absencePreload?.Cancel();
+                if (backgroundRefresh && !syncingExcuse) running?.Cancel();
+                await RestoreOpenPeriodsAsync(updateCheckLifetime.Token);
+                return;
+            }
             if (tabs.SelectedTab == homePage && settings.StoreDataOnDevice && matrixCache.IsOpen)
-                await OpenCachedHomeAsync();
-            else if (tabs.SelectedTab == homePage && sessionReady && homeViews.Keys.Any(name => !loadedHome.Contains(name)))
+                await OpenCachedHomeAsync(refresh: !fromOpenPeriods);
+            else if (!fromOpenPeriods && tabs.SelectedTab == homePage && sessionReady && homeViews.Keys.Any(name => !loadedHome.Contains(name)))
                 await RunAsync(LoadHomeAsync);
-            else if (tabs.SelectedTab == openPeriodsPage)
-                await RefreshOpenPeriodsTabAsync();
-            else if (matrixCache.IsOpen && (tabs.SelectedTab == myClassesPage || tabs.SelectedTab == matrixPage))
+            else if (!fromOpenPeriods && matrixCache.IsOpen && (tabs.SelectedTab == myClassesPage || tabs.SelectedTab == matrixPage))
                 RefreshVisibleInBackground();
         };
-        FormClosing += (_, args) =>
+        FormClosing += async (_, args) =>
         {
             closing = true;
             autoUpdate.Stop();
-            if (running == null) return;
+            if (running == null && periodWork.Count == 0) return;
             args.Cancel = true;
             closeAfterCancellation = true;
-            running.Cancel();
+            running?.Cancel();
+            if (periodWork.Count > 0) await StopPeriodWorkAsync();
+            if (running == null && !IsDisposed) Close();
         };
         FormClosed += (_, _) =>
         {
             homeAbsenceMenu?.Dispose();
             absencePreload?.Cancel();
+            periodCancellation?.Dispose();
+            periodAccess.Dispose();
             autoUpdate.Dispose();
             matrixCache.Dispose();
             updateCheckLifetime.Cancel();
@@ -237,6 +257,12 @@ internal sealed partial class MainForm : Form
         scroll.Controls.Add(homeRows);
         homePage.Controls.Add(WithDetails(scroll, homeDetails));
         homePage.Controls.Add(legends[0]);
+        var refresh = ActionButton("Alle Klassen aktualisieren");
+        refresh.Click += async (_, _) => await RunAsync((token, progress) => LoadHomeAsync(token, progress, refreshFromWeb: true));
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(12, 4, 12, 4) };
+        actions.Controls.Add(refresh);
+        homePage.Controls.Add(actions);
+        busyControls.Add(refresh);
     }
 
     private void BuildMyClasses()
@@ -246,8 +272,16 @@ internal sealed partial class MainForm : Form
         myClassesPage.Controls.Add(WithDetails(upper, myClassDetails));
         myClassesPage.Controls.Add(legends[1]);
         myClassesPage.Controls.Add(myClassButtons);
+        var refresh = ActionButton("Geöffnete Klasse aktualisieren");
+        refresh.Click += async (_, _) =>
+        {
+            if (openedMyClass is { } name) await OpenMyClassAsync(name, force: true);
+        };
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8, 0, 8, 4) };
+        actions.Controls.Add(refresh);
+        myClassesPage.Controls.Add(actions);
         myClassView.DaySelected += (_, details) => myClassDetails.ShowDetails(details);
-        busyControls.Add(myClassButtons);
+        busyControls.AddRange([myClassButtons, refresh]);
     }
 
     private void BuildMatrix()
@@ -510,6 +544,7 @@ internal sealed partial class MainForm : Form
         tabs.Visible = true;
         if (matrixCache.IsOpen)
         {
+            await RestoreOpenPeriodsAsync(updateCheckLifetime.Token);
             await OpenCachedHomeAsync();
             return;
         }
@@ -549,6 +584,7 @@ internal sealed partial class MainForm : Form
             }
         }
         SetSchoolYearRange(SelectedSchoolYearRange(), resetDates: changedYear);
+        if (changedYear) await RestoreOpenPeriodsAsync(token);
         sessionReady = true;
         FillClassList();
         var message = saved ? $"{names.Length} Klassen und Gruppen in WebUntis verfügbar." :
@@ -609,7 +645,7 @@ internal sealed partial class MainForm : Form
             schoolYearMatrices.Clear();
             ResetHome();
             ResetMyClass();
-            ResetOpenPeriods();
+            if (openPeriodSnapshot?.Year != OpenPeriodsYear) ResetOpenPeriods();
             if (datesReset) ResetMatrix();
         }
         UpdateSchoolYearPeriod();
@@ -678,9 +714,10 @@ internal sealed partial class MainForm : Form
 
     private Task LoadHomeAsync(CancellationToken token, IProgress<string> progress) => LoadHomeAsync(token, progress, refreshFromWeb: false);
 
-    private async Task LoadHomeAsync(CancellationToken token, IProgress<string> progress, bool refreshFromWeb)
+    private async Task LoadHomeAsync(CancellationToken token, IProgress<string> progress, bool refreshFromWeb, string? onlyClass = null)
     {
-        var pendingClasses = settings.FavoriteClasses.Where(name => refreshFromWeb || !loadedHome.Contains(name)).ToArray();
+        var pendingClasses = settings.FavoriteClasses.Where(name => (onlyClass == null || ClassComparer.Equals(name, onlyClass)) &&
+            (refreshFromWeb || !loadedHome.Contains(name))).ToArray();
         if (pendingClasses.Length == 0) return;
         var elapsed = Stopwatch.StartNew();
         var failed = 0;
@@ -721,11 +758,12 @@ internal sealed partial class MainForm : Form
             }
             ShowProgress(completedBefore + stepsPerMatrix, total);
         }
-        SetPageStatus(homePage, failed == 0 ? $"{loadedHome.Count} Klassen auf der Startseite · Abruf {elapsed.Elapsed.TotalSeconds:0.0} s" :
+        var scope = onlyClass ?? $"{loadedHome.Count} Klassen auf der Startseite";
+        SetPageStatus(homePage, failed == 0 ? $"{scope} · Abruf {elapsed.Elapsed.TotalSeconds:0.0} s" :
             $"{loadedHome.Count} Klassen sichtbar · {failed} Abrufe fehlgeschlagen" + (retained > 0 ? $" · {retained} bisherige Stände beibehalten." : "."));
     }
 
-    private async Task OpenMyClassAsync(string name)
+    private async Task OpenMyClassAsync(string name, bool force = false)
     {
         if (running != null && !backgroundRefresh) return;
         resumeAutomaticRefresh = true;
@@ -747,7 +785,7 @@ internal sealed partial class MainForm : Form
         if (stored != null && myClassView.CurrentMatrix == null)
             myClassDetails.ShowDetails(myClassView.SetMatrix(stored, fromDevice: true));
         else if (!keepPosition && inMemory != null) myClassDetails.ShowDetails(myClassView.SetMatrix(inMemory, fromDevice: inheritedFromDevice));
-        if (matrixCache.IsOpen && myClassView.CurrentMatrix != null)
+        if (!force && matrixCache.IsOpen && myClassView.CurrentMatrix != null)
         {
             SetPageStatus(myClassesPage, $"{name} · Matrix geöffnet");
             RefreshVisibleInBackground();
@@ -758,8 +796,10 @@ internal sealed partial class MainForm : Form
             if (!ClassComparer.Equals(openedMyClass, name) || range != schoolYear) return;
             try
             {
-                var result = await GetSchoolYearMatrixAsync(name, range, progress, token, ShowProgress);
+                var result = RequireCompleteIfKeeping(await GetSchoolYearMatrixAsync(name, range, progress, token, ShowProgress,
+                    refreshFromWeb: force), myClassView);
                 myClassDetails.ShowDetails(myClassView.SetMatrix(result, keepPosition));
+                if (force) ApplyFreshMatrix(result, isSchoolYear: true);
                 sessionReady = true;
                 SetPageStatus(myClassesPage, $"{name} · Tagesmatrix geöffnet");
             }
@@ -782,7 +822,12 @@ internal sealed partial class MainForm : Form
 
     private async Task<AttendanceMatrix?> ReadCachedMatrixAsync(string name, ReportRange range, bool schoolYearRequest)
     {
-        try { return await matrixCache.ReadAsync(name, range, schoolYearRequest, updateCheckLifetime.Token); }
+        try
+        {
+            if (await matrixCache.ReadAsync(name, range, schoolYearRequest, updateCheckLifetime.Token) is not { } stored) return null;
+            matrixSources.Add(stored.Matrix, stored.Data);
+            return stored.Matrix;
+        }
         catch (OperationCanceledException) { return null; }
         catch (Exception error) when (StorageFailure(error))
         {
@@ -791,12 +836,12 @@ internal sealed partial class MainForm : Form
         }
     }
 
-    private async Task OpenCachedHomeAsync()
+    private async Task OpenCachedHomeAsync(bool refresh = true)
     {
         if (closing || !matrixCache.IsOpen) return;
         resumeAutomaticRefresh = true;
         await LoadCachedHomeViewsAsync();
-        RefreshVisibleInBackground();
+        if (refresh) RefreshVisibleInBackground();
     }
 
     private void ApplyHomeMatrix(MatrixView view, AttendanceMatrix matrix, bool fromDevice = false)
@@ -815,17 +860,25 @@ internal sealed partial class MainForm : Form
 
     private void RefreshVisibleInBackground()
     {
-        if (!matrixCache.IsOpen || closing || IsDisposed || !resumeAutomaticRefresh) return;
+        if (!matrixCache.IsOpen || closing || IsDisposed || !resumeAutomaticRefresh || periodWork.Count > 0) return;
+        var page = tabs.SelectedTab;
+        var home = page == homePage ? VisibleHomeClass() : null;
+        var opened = openedMyClass;
+        var request = matrixRequest;
+        if (page != homePage && (page != myClassesPage || opened == null) && (page != matrixPage || request == null)) return;
+        if (page == homePage && home == null && sessionReady) return;
+        if (sessionReady && browser.SessionConfirmed)
+        {
+            var annual = schoolYear.ThroughToday();
+            if (page == homePage && home != null && IsFresh(homeViews[home], annual) ||
+                page == myClassesPage && IsFresh(myClassView, annual) ||
+                page == matrixPage && request != null && IsFresh(matrixView, request.Range)) return;
+        }
         if (running != null || waitingForBackground != 0)
         {
             refreshOnIdle = true;
             return;
         }
-        var page = tabs.SelectedTab;
-        var opened = openedMyClass;
-        var request = matrixRequest;
-        if (page != homePage && (page != myClassesPage || opened == null) && (page != matrixPage || request == null)) return;
-        if (page == homePage && homeViews.Count == 0 && sessionReady) return;
         refreshOnIdle = false;
         backgroundTask = RefreshAsync();
 
@@ -838,7 +891,8 @@ internal sealed partial class MainForm : Form
                     await LoadClassesAsync(token, progress);
                     if (page == homePage) await LoadCachedHomeViewsAsync();
                 }
-                if (page == homePage) await LoadHomeAsync(token, progress, refreshFromWeb: true);
+                if (page == homePage && VisibleHomeClass() is { } visible)
+                    await LoadHomeAsync(token, progress, refreshFromWeb: true, onlyClass: visible);
                 else if (page == myClassesPage && opened != null && ClassComparer.Equals(opened, openedMyClass))
                 {
                     var updated = await GetSchoolYearMatrixAsync(opened, schoolYear, progress, token, ShowProgress, refreshFromWeb: true);
@@ -849,6 +903,21 @@ internal sealed partial class MainForm : Form
             }, background: true);
         }
     }
+
+    private string? VisibleHomeClass()
+    {
+        var viewport = homeRows.Parent;
+        if (viewport == null) return null;
+        var area = viewport.RectangleToScreen(viewport.ClientRectangle);
+        bool IsVisible(MatrixView view) => view.Visible && area.IntersectsWith(view.RectangleToScreen(view.ClientRectangle));
+        if (selectedHomeClass != null && homeViews.TryGetValue(selectedHomeClass, out var selected) && IsVisible(selected))
+            return selectedHomeClass;
+        return homeViews.FirstOrDefault(entry => IsVisible(entry.Value)).Key;
+    }
+
+    private static bool IsFresh(MatrixView view, ReportRange range) =>
+        !view.NeedsRefresh && view.CurrentMatrix is { HasCompleteReports: true, FetchedAt: { } fetched } matrix &&
+        matrix.From == range.From && matrix.To == range.To && DateTimeOffset.UtcNow - fetched < RefreshInterval;
 
     private async Task LoadCachedHomeViewsAsync()
     {
@@ -914,7 +983,7 @@ internal sealed partial class MainForm : Form
         SetPageStatus(matrixPage, $"{name} · Aktualisiert um {DateTime.Now:HH:mm} Uhr · Abruf {elapsed.Elapsed.TotalSeconds:0.0} s");
     }
 
-    private void ApplyFreshMatrix(AttendanceMatrix result, bool isSchoolYear, bool allowPartial = false)
+    private void ApplyFreshMatrix(AttendanceMatrix result, bool isSchoolYear)
     {
         var name = result.ClassName;
         var range = new ReportRange(result.From, result.To);
@@ -926,11 +995,12 @@ internal sealed partial class MainForm : Form
             if (ClassComparer.Equals(openedMyClass, name) && CanReplace(myClassView))
                 myClassDetails.ShowDetails(myClassView.SetMatrix(result, keepPosition: myClassView.CurrentMatrix != null));
         }
-        if (matrixRequest is { } request && ClassComparer.Equals(request.Name, name) && request.Range == range &&
+        if (matrixRequest is { } request && ClassComparer.Equals(request.Name, name) &&
+            (request.Range == range || request.Range == schoolYear && range == schoolYear.ThroughToday()) &&
             CanReplace(matrixView))
             matrixDetails.ShowDetails(matrixView.SetMatrix(result, keepPosition: matrixView.CurrentMatrix != null));
 
-        bool CanReplace(MatrixView target) => allowPartial || result.HasCompleteReports || target.CurrentMatrix is not { HasCompleteReports: true };
+        bool CanReplace(MatrixView target) => result.HasCompleteReports || target.CurrentMatrix is not { HasCompleteReports: true };
     }
 
     private async Task<AttendanceMatrix> ReadMatrixAsync(string name, ReportRange range, IProgress<string> progress,
@@ -966,6 +1036,14 @@ internal sealed partial class MainForm : Form
     {
         var data = await ReportAnalysis.ReadAsync(name, range, batch, browser, progress, token, preparedNotes, afterExcuse);
         var matrix = await Task.Run(data.Build, token);
+        matrixSources.Add(matrix, data);
+        await SaveMatrixDataAsync(data, matrix, storageSchoolYear, token);
+        reportProgress?.Invoke(MatrixLoadSteps, MatrixLoadSteps);
+        return matrix;
+    }
+
+    private async Task SaveMatrixDataAsync(MatrixData data, AttendanceMatrix matrix, ReportRange? storageSchoolYear, CancellationToken token)
+    {
         if (matrixCache.IsOpen && matrix.ClassId.Length > 0 && matrix.HasCompleteReports)
         {
             try
@@ -977,8 +1055,6 @@ internal sealed partial class MainForm : Form
                 storageStatus.Text = "Die neuen Daten sind sichtbar. Der verschlüsselte Stand konnte gerade nicht gespeichert werden.";
             }
         }
-        reportProgress?.Invoke(MatrixLoadSteps, MatrixLoadSteps);
-        return matrix;
     }
 
     private void SynchronizeHomeViews()
@@ -1004,6 +1080,8 @@ internal sealed partial class MainForm : Form
                 view.SetStatus(name);
                 view.DaySelected += ShowHomeDetails;
                 view.AbsenceRequested += OpenHomeAbsence;
+                view.RefreshRequested += async () =>
+                    await RunAsync((token, progress) => LoadHomeAsync(token, progress, refreshFromWeb: true, onlyClass: name));
                 homeViews.Add(name, view);
             }
             homeRows.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -1017,6 +1095,7 @@ internal sealed partial class MainForm : Form
 
     private void ShowHomeDetails(MatrixView source, DayDetails details)
     {
+        selectedHomeClass = source.CurrentMatrix?.ClassName;
         foreach (var view in homeViews.Values.Where(view => view != source)) view.ClearSelection();
         homeDetails.ShowDetails(details);
     }
@@ -1031,7 +1110,8 @@ internal sealed partial class MainForm : Form
         if (browser.PreparedAbsenceActions(matrix, student, day) is { Length: > 0 } rows)
         {
             var available = AbsenceActions.Available(rows);
-            if (direct && available.Length == 1) await RunAsync((token, progress) => EditAsync(available[0], token, progress));
+            if (direct && available.Length == 1)
+                await RunAsync((token, progress) => EditAsync(available[0], token, progress), preloadAfter: false);
             else ShowChoices(rows, available);
             return;
         }
@@ -1061,7 +1141,7 @@ internal sealed partial class MainForm : Form
                 else if (tabs.SelectedTab == homePage) SetPageStatus(homePage, "Die WebUntis-Abwesenheiten konnten nicht geladen werden.");
             }
             finally { if (menu != null) menu.Closed -= closed; }
-        }, keepAbsencePreload: true);
+        }, keepAbsencePreload: true, preloadAfter: false);
 
         bool IsCurrent() => !IsDisposed && tabs.SelectedTab == homePage && !source.IsDisposed &&
             homeViews.GetValueOrDefault(matrix.ClassName) == source && source.CurrentMatrix == matrix;
@@ -1107,7 +1187,7 @@ internal sealed partial class MainForm : Form
                 };
                 item.Click += (_, _) => BeginInvoke(async () =>
                 {
-                    if (IsCurrent()) await RunAsync((token, progress) => EditAsync(row, token, progress));
+                    if (IsCurrent()) await RunAsync((token, progress) => EditAsync(row, token, progress), preloadAfter: false);
                 });
                 target.Items.Add(item);
             }
@@ -1119,50 +1199,107 @@ internal sealed partial class MainForm : Form
             if (!IsCurrent()) return;
             absencePreload?.Cancel();
             var saved = await browser.ShowExcuseAsync(matrix, student, day, row, progress, token);
-            if (saved) await ReloadEditedClassAsync(source, matrix, token, progress);
+            if (saved.Saved)
+                pendingExcuseRefresh = (refreshToken, refreshProgress) =>
+                    ReloadEditedClassAsync(source, matrix, row, saved.Status, refreshToken, refreshProgress);
         }
     }
 
-    private async Task ReloadEditedClassAsync(MatrixView source, AttendanceMatrix previous,
-        CancellationToken token, IProgress<string> progress)
+    private async Task ReloadEditedClassAsync(MatrixView source, AttendanceMatrix previous, AbsenceListEntry row,
+        Excuse status, CancellationToken token, IProgress<string> progress)
     {
         resumeAutomaticRefresh = true;
         var name = previous.ClassName;
-        var currentYear = previous.From == schoolYear.From && previous.To <= schoolYear.To;
-        var range = currentYear && matrixCache.IsOpen ? schoolYear.ThroughToday() : new ReportRange(previous.From, previous.To);
-        var regularMatrix = matrixView.CurrentMatrix;
-        loadedHome.Remove(name);
-        schoolYearMatrices.Remove(name);
-        if (settings.StoreDataOnDevice)
+        var days = new ReportRange(row.From, row.To);
+        var targets = new[] { source, myClassView, matrixView }
+            .Select(view => (View: view, Matrix: view.CurrentMatrix))
+            .Where(target => target.Matrix is { } matrix && matrix.ClassId == previous.ClassId &&
+                matrix.From <= days.To && matrix.To >= days.From)
+            .Select(target => (target.View, Matrix: target.Matrix!)).ToArray();
+        foreach (var target in targets) target.View.MarkForRefresh();
+        if (await TryUpdateEditedDaysAsync())
         {
-            try { matrixCache.ForgetClass(name); }
-            catch (Exception error) when (StorageFailure(error))
-            {
-                storageStatus.Text = "Ein älterer gespeicherter Datenstand konnte nicht entfernt werden.";
-            }
-            source.MarkForRefresh();
-            if (ClassComparer.Equals(openedMyClass, name)) myClassView.MarkForRefresh();
-            if (regularMatrix?.ClassId == previous.ClassId) matrixView.MarkForRefresh();
+            SetPageStatus(homePage, $"{name} · Fehlzeiten der betroffenen Tage abgeglichen");
+            return;
         }
-        progress.Report($"{name} · Fehlzeiten werden neu gelesen …");
-        var updated = await ReadMatrixAsync(name, range, progress, token, ShowProgress, afterExcuse: true,
-            storageSchoolYear: currentYear ? schoolYear : null);
-        if (!updated.HasAbsenceReport)
-            throw new InvalidOperationException("Die aktuellen Fehlzeiten konnten nach dem Speichern nicht gelesen werden. Rufe die Klasse erneut ab.");
-        ApplyFreshMatrix(updated, isSchoolYear: true, allowPartial: true);
-        if (source.CurrentMatrix != updated)
-            homeDetails.ShowDetails(source.SetMatrix(updated, keepPosition: true));
-        if (regularMatrix?.ClassId == previous.ClassId && matrixView.CurrentMatrix == regularMatrix &&
-            SchoolYears.StartYear(regularMatrix.From) == SchoolYears.StartYear(previous.From)) ResetMatrix();
+
+        var currentYear = previous.From == schoolYear.From && previous.To <= schoolYear.To;
+        var yearRange = currentYear ? schoolYear.ThroughToday() : new ReportRange(previous.From, previous.To);
+        var daily = targets.FirstOrDefault(target => target.View == matrixView).Matrix;
+        var range = daily != null && SchoolYears.StartYear(daily.From) == SchoolYears.StartYear(yearRange.From) &&
+            !yearRange.Contains(daily.To) && daily.To > yearRange.To
+            ? new ReportRange(yearRange.From, daily.To) : yearRange;
+        progress.Report($"{name} · Berichte für diese Klasse werden neu gelesen …");
+        var updated = RequireCompleteIfKeeping(await ReadMatrixAsync(name, range, progress, token, ShowProgress, afterExcuse: true,
+            storageSchoolYear: currentYear ? schoolYear : null), source);
+        if (!updated.HasAbsenceReport || updated.ClassId != previous.ClassId)
+            throw new InvalidOperationException("Die aktuellen Fehlzeiten konnten nach dem Speichern nicht gelesen werden.");
+        ApplyFreshMatrix(updated, isSchoolYear: true);
+        if (daily != null && ReferenceEquals(matrixView.CurrentMatrix, daily) && range.Contains(daily.From) &&
+            range.Contains(daily.To) && matrixSources.TryGetValue(updated, out var updatedData))
+        {
+            var dailyRange = new ReportRange(daily.From, daily.To);
+            var dailyData = updatedData with
+            {
+                Range = dailyRange,
+                Reports = updatedData.Reports.Select(report => report.Kind == ReportKind.Timetable
+                    ? report with { Lessons = report.Lessons.Where(lesson => dailyRange.Contains(lesson.Day)).ToArray() } : report).ToArray()
+            };
+            var dailyMatrix = RequireCompleteIfKeeping(await Task.Run(dailyData.Build, token), matrixView);
+            await ApplyToViewAsync(matrixView, daily, dailyMatrix, dailyData);
+        }
         SetPageStatus(homePage, $"{name} · Aktuelle Fehlzeiten aus WebUntis geladen");
+
+        async Task<bool> TryUpdateEditedDaysAsync()
+        {
+            var snapshots = targets.Select(target => (target.View, target.Matrix,
+                Data: matrixSources.TryGetValue(target.Matrix, out var data) ? data : null)).ToArray();
+            if (snapshots.Length == 0 || snapshots.Any(target => !target.Matrix.HasCompleteReports || target.Data is not { } data ||
+                !data.Range.Contains(days.From) || !data.Range.Contains(days.To))) return false;
+            var verified = await browser.ReadUpdatedAbsencesAsync(previous, days, token);
+            if (verified == null || !verified.NotesReady ||
+                status != Excuse.Unspecified && !AbsenceActions.Confirms(verified.EditableAbsences, row, status)) return false;
+            try
+            {
+                var batch = await browser.FetchAsync(name, days.From, days.To, progress, token, includeTimetable: false);
+                var fresh = await ReportAnalysis.ReadAsync(name, days, batch, browser, progress, token,
+                    Task.FromResult<AbsenceNote[]?>(verified.AbsenceNotes), afterExcuse: true);
+                var updates = await Task.Run(() => snapshots.Select(target =>
+                {
+                    var data = target.Data!.WithRefreshedAttendance(fresh);
+                    return (target.View, Previous: target.Matrix, Data: data, Matrix: data?.Build());
+                }).ToArray(), token);
+                if (updates.Any(update => update.Matrix is not { HasCompleteReports: true })) return false;
+                foreach (var update in updates) await ApplyToViewAsync(update.View, update.Previous, update.Matrix!, update.Data!);
+                return true;
+            }
+            catch (Exception error) when (error is InvalidOperationException or IOException or TimeoutException or InvalidDataException or
+                System.Runtime.InteropServices.COMException or JsonException)
+            {
+                return false;
+            }
+        }
+
+        async Task ApplyToViewAsync(MatrixView view, AttendanceMatrix before, AttendanceMatrix current, MatrixData data)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(view.CurrentMatrix, before)) return;
+            matrixSources.Add(current, data);
+            var annual = view != matrixView && current.From == schoolYear.From && current.To <= schoolYear.To;
+            if (annual && current.HasCompleteReports) schoolYearMatrices[name] = current;
+            if (view == source) ApplyHomeMatrix(view, current);
+            else (view == matrixView ? matrixDetails : myClassDetails).ShowDetails(view.SetMatrix(current, keepPosition: true));
+            await SaveMatrixDataAsync(data, current, annual ? schoolYear : null, token);
+        }
     }
 
     private void PreloadHomeAbsences()
     {
         if (!sessionReady || closeAfterCancellation || IsDisposed) return;
         absencePreload?.Cancel();
-        var matrices = homeViews.Values.Where(view => !view.IsShowingDeviceCopy).Select(view => view.CurrentMatrix)
-            .OfType<AttendanceMatrix>().Where(matrix => !matrix.IsDemo && matrix.ClassId.Length > 0).ToArray();
+        var selected = VisibleHomeClass();
+        var matrices = selected != null && homeViews.GetValueOrDefault(selected) is { IsShowingDeviceCopy: false, CurrentMatrix: { } matrix } &&
+            !matrix.IsDemo && matrix.ClassId.Length > 0 ? new[] { matrix } : [];
         browser.KeepPreparedAbsences(matrices);
         if (matrices.Length > 0) _ = PreloadAsync();
 
@@ -1293,6 +1430,7 @@ internal sealed partial class MainForm : Form
                 }
                 SetPageStatus(settingsPage, "Daten werden verschlüsselt auf diesem Gerät gespeichert.");
                 ShowStorageStatus();
+                await SaveOpenPeriodsAsync(token);
                 if (sessionReady)
                 {
                     if (openedMyClass is { } opened && !homeViews.ContainsKey(opened))
@@ -1337,6 +1475,7 @@ internal sealed partial class MainForm : Form
             HideProgress();
             progress.Report("Windows Hello · Datenspeicher entsperren …");
             await matrixCache.UnlockAsync(Handle, token);
+            await RestoreOpenPeriodsAsync(token);
             resumeAutomaticRefresh = true;
             ShowStorageStatus();
             SetPageStatus(settingsPage, "Datenspeicher entsperrt.");
@@ -1514,14 +1653,15 @@ internal sealed partial class MainForm : Form
     }
 
     private async Task RunAsync(Func<CancellationToken, IProgress<string>, Task> action, bool keepAbsencePreload = false,
-        bool background = false)
+        bool background = false, bool preloadAfter = true, bool excuseRefresh = false)
     {
+        if (!background && periodWork.Count > 0) await Task.WhenAll(periodWork.ToArray());
         if (!background && backgroundRefresh && backgroundTask is { } pending)
         {
             waitingForBackground++;
             try
             {
-                running?.Cancel();
+                if (!syncingExcuse) running?.Cancel();
                 await pending;
             }
             finally { waitingForBackground--; }
@@ -1533,11 +1673,13 @@ internal sealed partial class MainForm : Form
         autoUpdate.Stop();
         running = cancellation;
         backgroundRefresh = background;
+        syncingExcuse = excuseRefresh;
         browser.AllowLoginPrompt = !background;
         if (!keepAbsencePreload) absencePreload?.Cancel();
         if (!background) busyControls.ForEach(control => control.Enabled = false);
         else schoolYearPicker.Enabled = false;
         RefreshUpdateButtons();
+        UpdatePeriodControls();
         status.Text = "Bitte warten …";
         ShowIndeterminateProgress();
         var progress = new Progress<string>(message =>
@@ -1570,17 +1712,21 @@ internal sealed partial class MainForm : Form
         {
             running = null;
             backgroundRefresh = false;
+            syncingExcuse = false;
             browser.AllowLoginPrompt = true;
             HideProgress();
             if (!background) busyControls.ForEach(control => control.Enabled = true);
             else schoolYearPicker.Enabled = true;
             RefreshUpdateButtons();
+            UpdatePeriodControls();
             UpdateRememberedLoginStatus();
             ShowPageStatus();
-            if (!closing && !cancellation.IsCancellationRequested && waitingForBackground == 0 &&
-                openPeriodsRefreshPending && tabs.SelectedTab == openPeriodsPage)
-                BeginInvoke(() => { if (tabs.SelectedTab == openPeriodsPage) _ = RefreshOpenPeriodsTabAsync(); });
             if (closeAfterCancellation) Close();
+            else if (!closing && pendingExcuseRefresh is { } refresh)
+            {
+                pendingExcuseRefresh = null;
+                backgroundTask = RunAsync(refresh, background: true, preloadAfter: false, excuseRefresh: true);
+            }
             else if (waitingForBackground == 0 && !cancellation.IsCancellationRequested)
             {
                 if (matrixCache.IsOpen && resumeAutomaticRefresh)
@@ -1588,7 +1734,8 @@ internal sealed partial class MainForm : Form
                     autoUpdate.Start();
                     if (refreshOnIdle) BeginInvoke(RefreshVisibleInBackground);
                 }
-                if (!keepAbsencePreload || absencePreload == null || absencePreload.IsCancellationRequested) PreloadHomeAbsences();
+                if (preloadAfter && tabs.SelectedTab == homePage &&
+                    (!keepAbsencePreload || absencePreload == null || absencePreload.IsCancellationRequested)) PreloadHomeAbsences();
             }
         }
     }

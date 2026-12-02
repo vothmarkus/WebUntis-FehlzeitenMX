@@ -11,7 +11,7 @@ using static WebUntisAuswertung.Core.WebUntisReports;
 
 namespace WebUntisAuswertung;
 
-internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLogin) : IDisposable, IReportSupplement
+internal sealed partial class UntisBrowser(Form owner, string appFolder, bool rememberLogin) : IDisposable, IReportSupplement
 {
     internal const string Origin = WebUntisReports.Origin;
     internal const string ReportsUrl = Address;
@@ -177,40 +177,67 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
     }
 
     public async Task<ReportBatch> FetchAsync(string className, DateOnly from, DateOnly to,
-        IProgress<string> progress, CancellationToken token, Action<int>? reportCompleted = null)
+        IProgress<string> progress, CancellationToken token, Action<int>? reportCompleted = null, bool includeTimetable = true)
     {
         loginCanceled = false;
         try
         {
             var (selection, roster) = await PrepareClassAsync(className, new ReportRange(from, to), progress, token);
             var batch = new ReportBatch(roster, selection.ClassId);
+            using var transfers = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var pendingTransfers = new List<Task<(ReportKind Kind, byte[]? Csv, string? Error)>>();
             var completed = 0;
-            foreach (var kind in AutomaticReports)
+            try
             {
-                token.ThrowIfCancellationRequested();
-                if (reportsNeedReload)
+                foreach (var kind in AutomaticReports)
                 {
-                    await OpenReportsAsync(progress, token);
-                    var reportPage = await ConfigureRangeAsync(selection, token);
-                    await SelectClassAsync(reportPage, selection, token);
+                    if (!includeTimetable && kind == ReportKind.Timetable) continue;
+                    token.ThrowIfCancellationRequested();
+                    if (reportsNeedReload)
+                    {
+                        await OpenReportsAsync(progress, token);
+                        var reportPage = await ConfigureRangeAsync(selection, token);
+                        await SelectClassAsync(reportPage, selection, token);
+                    }
+                    try
+                    {
+                        progress.Report($"{CsvReport.Label(kind)} · Zeitraum und Optionen werden eingestellt …");
+                        await ConfigureReportAsync(selection, kind, token);
+                        progress.Report($"{CsvReport.Label(kind)} · WebUntis erstellt den Bericht …");
+                        var csv = await RequestDownloadAsync(selection, kind, progress, transfers.Token);
+                        pendingTransfers.Add(CollectAsync(kind, csv));
+                    }
+                    catch (Exception error) when (ExportFailure(error))
+                    {
+                        pendingTransfers.Add(Task.FromResult<(ReportKind, byte[]?, string?)>((kind, null, error.Message)));
+                        reportsNeedReload = true;
+                        reportCompleted?.Invoke(++completed);
+                    }
                 }
-                try
+                var results = await Task.WhenAll(pendingTransfers);
+                token.ThrowIfCancellationRequested();
+                foreach (var (kind, csv, error) in results)
                 {
-                    progress.Report($"{CsvReport.Label(kind)} · Zeitraum und Optionen werden eingestellt …");
-                    await ConfigureReportAsync(selection, kind, token);
-                    progress.Report($"{CsvReport.Label(kind)} · WebUntis erstellt den Bericht …");
-                    var csv = await DownloadAsync(selection, kind, progress, token);
-                    if (csv == null) batch.EmptyReports.Add(kind);
+                    if (error != null) batch.Notes.Add($"{CsvReport.Label(kind)} · {error}");
+                    else if (csv == null) batch.EmptyReports.Add(kind);
                     else batch.Csvs.Add(new ReportCsv(kind, csv));
                 }
-                catch (Exception error) when (error is InvalidOperationException or TimeoutException or COMException or IOException or InvalidDataException)
-                {
-                    batch.Notes.Add($"{CsvReport.Label(kind)}: {error.Message}");
-                    reportsNeedReload = true;
-                }
-                reportCompleted?.Invoke(++completed);
+            }
+            catch
+            {
+                transfers.Cancel();
+                await Task.WhenAll(pendingTransfers);
+                throw;
             }
             return batch;
+
+            async Task<(ReportKind, byte[]?, string?)> CollectAsync(ReportKind kind, Task<byte[]?> csv)
+            {
+                try { return (kind, await csv, null); }
+                catch (OperationCanceledException) when (transfers.IsCancellationRequested) { return (kind, null, null); }
+                catch (Exception error) when (ExportFailure(error)) { return (kind, null, error.Message); }
+                finally { if (!transfers.IsCancellationRequested) reportCompleted?.Invoke(++completed); }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -219,6 +246,8 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
         }
         finally { HideLogin(); }
     }
+
+    private static bool ExportFailure(Exception error) => error is InvalidOperationException or TimeoutException or COMException or IOException or InvalidDataException;
 
     public async Task<Student[]> ReadClassRosterAsync(string className, ReportRange range,
         IProgress<string> progress, CancellationToken token)
@@ -495,7 +524,7 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
     }
 
     // The WebUntis form owns validation and the save operation. We only open and show it.
-    public async Task<bool> ShowExcuseAsync(AttendanceMatrix matrix, Student student, DateOnly day,
+    public async Task<ExcuseSave> ShowExcuseAsync(AttendanceMatrix matrix, Student student, DateOnly day,
         AbsenceListEntry row, IProgress<string> progress, CancellationToken token)
     {
         await absenceAccess.WaitAsync(token);
@@ -519,6 +548,25 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
                 person, day, row, token, entireClass: false);
         }
         finally { HideLogin(); absenceAccess.Release(); }
+    }
+
+    public async Task<ReportState?> ReadUpdatedAbsencesAsync(AttendanceMatrix matrix, ReportRange days, CancellationToken token)
+    {
+        await absenceAccess.WaitAsync(token);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(AbsencePreloadTimeout);
+        var lookupToken = deadline.Token;
+        try
+        {
+            if (!SessionConfirmed) return null;
+            using var page = await CreateSupplementPageAsync(AbsencesUrl, SchoolYears.StartYear(days.From), lookupToken);
+            await NavigateSupplementAsync(page.Browser, AbsencesUrl, lookupToken, AbsencePreloadTimeout);
+            return await WaitForAbsenceActionsAsync(page, matrix.ClassName, new ReportSelection(matrix.ClassId, days.From, days.To),
+                lookupToken, entireClass: true);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
+        catch (Exception error) when (ExportFailure(error) || error is JsonException) { return null; }
+        finally { absenceAccess.Release(); }
     }
 
     private async Task<SupplementPage> OpenAbsencePageAsync(int year, CancellationToken token)
@@ -618,7 +666,7 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
         }
     }
 
-    private async Task<bool> ShowExcuseOnPageAsync(SupplementPage page, AttendanceMatrix matrix, ReportSelection selection,
+    private async Task<ExcuseSave> ShowExcuseOnPageAsync(SupplementPage page, AttendanceMatrix matrix, ReportSelection selection,
         AbsencePerson person, DateOnly day, AbsenceListEntry row, CancellationToken token, bool entireClass)
     {
         var editorId = Guid.NewGuid().ToString("N");
@@ -626,6 +674,7 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
         var browser = page.Browser;
         var window = page.Window;
         var saveRequested = false;
+        string? requestedStatus = null;
         var closed = false;
         var latestSize = Size.Empty;
         try
@@ -640,7 +689,7 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
             if (!closed && !window.IsDisposed)
                 window.ShowForExcuse(owner, latestSize.IsEmpty ? size : latestSize);
             token.ThrowIfCancellationRequested();
-            return saveRequested;
+            return new ExcuseSave(closed && saveRequested, CsvReport.ReadExcuse(requestedStatus ?? ""));
         }
         finally
         {
@@ -669,7 +718,8 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
                 return;
             }
             if (message.Action is not ("save" or "closed")) return;
-            saveRequested |= message.SaveRequested;
+            saveRequested = message.SaveRequested;
+            requestedStatus = message.RequestedStatus;
             if (message.Action != "closed") return;
             closed = true;
             FinishDialog(DialogResult.OK);
@@ -904,21 +954,6 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
             throw new InvalidOperationException("Die WebUntis-Ansicht wurde für die aktuelle Sitzung nicht geladen.");
     }
 
-    public async Task<OpenPeriod[]> OpenPeriodsAsync(int year, IProgress<string> progress, CancellationToken token)
-    {
-        loginCanceled = false;
-        try
-        {
-            await OpenReportsForYearAsync(year, progress, token);
-            progress.Report("Offene Stunden werden aus WebUntis geladen …");
-            return await ReadSupplementAsync<OpenPeriod[]>(WebUntisReports.OpenPeriods, year, token,
-                (browser, blocked) => OpenPeriodReader.ReadAsync(async (action, readToken) => blocked() ? null :
-                    await CommandAsync(action, readToken, targetSchoolYear: year, target: browser), token))
-                ?? throw new InvalidOperationException("WebUntis hat die offenen Stunden für das gewählte Schuljahr nicht vollständig geliefert.");
-        }
-        finally { HideLogin(); }
-    }
-
     private async Task InitializeAsync(CancellationToken token)
     {
         if (view != null) return;
@@ -1138,9 +1173,17 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
     private async Task<byte[]?> DownloadAsync(ReportSelection selection, ReportKind kind,
         IProgress<string> progress, CancellationToken token, LessonChoice? lesson = null, int? year = null, string? label = null)
     {
+        var transfer = await RequestDownloadAsync(selection, kind, progress, token, lesson, year, label);
+        return await transfer;
+    }
+
+    private async Task<Task<byte[]?>> RequestDownloadAsync(ReportSelection selection, ReportKind kind,
+        IProgress<string> progress, CancellationToken token, LessonChoice? lesson = null, int? year = null, string? label = null)
+    {
         using var download = new PendingDownload(token);
         pending = download;
         var wait = TimeSpan.FromSeconds(lesson == null ? 38 : 18);
+        byte[]? csv;
         try
         {
             var target = await CommandAsync(lesson == null ? "prepareExport" : "prepareLessonExport", token, selection, kind,
@@ -1177,7 +1220,7 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
             }
 
             label ??= selection.ExcusedOnly ? "Entschuldigte Fehlzeiten" : CsvReport.Label(kind);
-            return await WaitForDownloadAsync(download, label, progress, wait);
+            csv = await WaitForDownloadAsync(download, label, progress, wait);
         }
         catch (TimeoutException error)
         {
@@ -1191,6 +1234,10 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
             if (!token.IsCancellationRequested)
                 await CommandAsync("clearExport", token, exportId: download.Id);
         }
+        // A ready report has its own link and can transfer while the form starts the next export.
+        return download.ReadyCsv is { } ready
+            ? ReportTransfer.FetchAsync(ready.Url, new Uri(Origin), ready.Cookies, ready.UserAgent, token)
+            : Task.FromResult(csv);
     }
 
     private async Task<byte[]?> WaitForDownloadAsync(PendingDownload download, string label, IProgress<string> progress, TimeSpan limit)
@@ -1227,9 +1274,9 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
         return await download.Finished.Task;
     }
 
-    private async Task ClickReportAsync(double x, double y, CancellationToken token)
+    private async Task ClickReportAsync(double x, double y, CancellationToken token, CoreWebView2? target = null)
     {
-        var browser = view ?? throw new InvalidOperationException("WebUntis ist nicht geöffnet.");
+        var browser = target ?? view ?? throw new InvalidOperationException("WebUntis ist nicht geöffnet.");
         foreach (var (type, buttons) in new[] { ("mousePressed", 1), ("mouseReleased", 0) })
         {
             var input = JsonSerializer.Serialize(new { type, x, y, button = "left", buttons, clickCount = 1 }, Json);
@@ -1266,7 +1313,9 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
         ReportKind kind = ReportKind.Absences, bool includeClasses = false, bool roster = false, string? exportId = null,
         string? waitForFormStamp = null, int? targetSchoolYear = null, string? className = null, LessonChoice? lesson = null,
         CoreWebView2? target = null, AbsencePerson? absencePerson = null, DateOnly? absenceDay = null,
-        AbsenceListEntry? absenceRow = null, string? editorId = null, TimeSpan? commandTimeout = null, bool classAbsences = false)
+        AbsenceListEntry? absenceRow = null, string? editorId = null, TimeSpan? commandTimeout = null, bool classAbsences = false,
+        OpenPeriod? period = null, OpenPeriodAction? periodAction = null, OpenPeriodForm? originalPeriodForm = null,
+        string? periodNewContent = null)
     {
         var browser = target ?? view;
         if (browser == null) return new ReportState();
@@ -1280,7 +1329,8 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
             to = selection?.To.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             kind = kind.ToString(), excusedOnly = selection?.ExcusedOnly == true, includeClasses, roster, exportId, waitForFormStamp,
             targetSchoolYear, className, lateOnly = kind == ReportKind.Lateness, lesson, absencePerson, absenceDay,
-            absenceRow, editorId, classAbsences
+            absenceRow, editorId, classAbsences, periodKey = period?.Key, periodAction = periodAction?.ToString(),
+            periodOriginalContent = originalPeriodForm?.Content, periodAbsences = originalPeriodForm?.Absences, periodNewContent
         }, Json);
         try
         {
@@ -1387,7 +1437,16 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
                 try { cookies.Add(uri, cookie.ToSystemNetCookie()); }
                 catch (CookieException) { }
             }
-            var content = await ReportTransfer.FetchAsync(uri, new Uri(Origin), cookies.GetCookieHeader(uri), browser.Settings.UserAgent, download.Token);
+            download.Token.ThrowIfCancellationRequested();
+            var cookieHeader = cookies.GetCookieHeader(uri);
+            var userAgent = browser.Settings.UserAgent;
+            if (IsReadyCsvLink(address))
+            {
+                download.ReadyCsv = new(uri, cookieHeader, userAgent);
+                download.Finished.TrySetResult(null);
+                return;
+            }
+            var content = await ReportTransfer.FetchAsync(uri, new Uri(Origin), cookieHeader, userAgent, download.Token);
             download.Finished.TrySetResult(content);
         }
         catch (OperationCanceledException) when (download.Token.IsCancellationRequested) { }
@@ -1709,7 +1768,8 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
         supplementFallback.Dispose();
     }
 
-    private sealed record EditorMessage(string EditorId, string Action, bool SaveRequested, int Width, int Height);
+    internal readonly record struct ExcuseSave(bool Saved, Excuse Status);
+    private sealed record EditorMessage(string EditorId, string Action, bool SaveRequested, int Width, int Height, string? RequestedStatus);
     private sealed class SupplementPage(LoginWindow window, int year) : IDisposable
     {
         public CoreWebView2 Browser => window.Browser;
@@ -1723,6 +1783,7 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
     }
 
     private sealed record ReportPage(string? Notice, string? CsvUrl);
+    private sealed record ReadyCsv(Uri Url, string Cookies, string UserAgent);
 
     private sealed class PendingDownload : IDisposable
     {
@@ -1739,6 +1800,7 @@ internal sealed class UntisBrowser(Form owner, string appFolder, bool rememberLo
         public bool ReadingInline { get; set; }
         public bool FollowedCsvLink { get; set; }
         public bool FollowedNotificationLink { get; set; }
+        public ReadyCsv? ReadyCsv { get; set; }
         public bool Transferring { get; set; }
         public bool BrowserDownload { get; set; }
         public int? HttpStatus { get; set; }

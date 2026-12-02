@@ -6,29 +6,40 @@ Schuljahr. Hake die gewünschten Klassen für die Startseite und
 für Meine Klassen an.
 
 Anwesenheit ansehen
-Die Startseite lädt ihre Klassen automatisch. Unter Meine Klassen
-öffnet ein Klick die gewählte Klasse. Im Reiter Tagesmatrix kannst
-du Klasse und Zeitraum frei wählen. Ein Klick auf einen Tag in
-der Matrix zeigt die Details zur ausgewählten Person.
+Unter Meine Klassen öffnet ein Klick die gewählte Klasse. Im
+Reiter Tagesmatrix kannst du Klasse und Zeitraum frei wählen.
+Ein Klick auf einen Tag zeigt die Details zur ausgewählten Person.
+Das ↻ an einer Matrix der Startseite ruft diese Klasse ab. Mit
+«Alle Klassen aktualisieren» rufst du alle Klassen der Startseite ab.
 Das rote × neben dem Ladebalken bricht den laufenden Abruf ab.
+
+Offene Stunden
+«Aktualisieren» lädt Stunden mit fehlendem Lehrstoff oder fehlender
+Abwesenheitskontrolle. Beim Reiterwechsel erscheint der vorhandene
+Stand. Über «Lehrstoff eintragen» öffnet sich das Eingabefenster
+sofort. «Abwesenheiten ansehen» zeigt die Einträge zur Stunde und
+bietet die Bestätigung der Kontrolle an. Die App gleicht die Stunde
+nach dem Speichern im Hintergrund ab. Lehrstoff, den WebUntis
+wegen eines Konflikts nicht übernimmt, bleibt als Entwurf verfügbar.
 
 Datenschutzmodus
 «Daten auf dem Gerät speichern» ist standardmäßig aus. Mit einem
-Windows-Hello-Passkey speichert die App vollständige Matrizen und
-Tagesdetails verschlüsselt. Voraussetzung ist ein aktuelles
+Windows-Hello-Passkey speichert die App vollständige Matrizen,
+Tagesdetails, offene Stunden und Entwürfe verschlüsselt. Dafür ist
 Windows 11 ab 24H2 mit PRF-Unterstützung für Windows Hello.
-Gespeicherte Matrizen erscheinen nach dem Entsperren mit Datum und
-Uhrzeit des letzten Abrufs. Bei verfügbarer WebUntis-Sitzung wird
-der geöffnete Bereich im Hintergrund alle fünf Minuten geprüft.
-Beim Ausschalten der Option oder beim Abmelden löscht die App die
-gespeicherten Matrizen.
+Gespeicherte Stände erscheinen nach dem Entsperren mit Datum und
+Uhrzeit des letzten Abrufs. Bei verfügbarer WebUntis-Sitzung prüft
+die App die sichtbare Klasse oder den geöffneten Zeitraum alle
+fünf Minuten. Beim Ausschalten der Option oder beim Abmelden
+löscht die App den Datenspeicher.
 
 Abwesenheiten entschuldigen
 Auf der Startseite öffnet ein Doppelklick auf eine Fehlzeit oder
 Verspätung den WebUntis-Dialog. Bei mehreren Einträgen erscheint
 ein Auswahlmenü. Ein Rechtsklick öffnet die Auswahl ebenfalls.
-Nach dem Speichern lädt die App die betroffene Klasse neu und
-zeigt die aktualisierten Details der ausgewählten Tageszelle.
+Schließen führt dich direkt zur Matrix zurück. Nach dem Speichern
+gleicht die App im Hintergrund die betroffenen Tage ab. Bei
+abweichendem Datenstand ruft sie die Berichte für diese Klasse ab.
 Mit − und + rechts in der Überschrift klappst du die Matrix ein
 und aus.
 

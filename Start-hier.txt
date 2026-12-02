@@ -1,5 +1,5 @@
 WebUntis-FehlzeitenMX
-Windows x64 · Version 3.0
+Windows x64 · Version 3.1
 
 INSTALLIEREN UND AKTUALISIEREN
 1. Das Setup ausführen. Es schließt die bisherige App beim Installieren.
@@ -59,9 +59,11 @@ Bei mehreren Einträgen wählst du den Zeitraum im Menü. Das Menü
 ist auch per Rechtsklick erreichbar. WebUntis bestimmt anhand
 deiner Berechtigungen, welche Einträge verfügbar sind.
 Mit «Speichern» im WebUntis-Dialog übernimmst du deine Änderungen.
-Danach lädt die App die Klasse neu und zeigt die aktualisierten
-Details der ausgewählten Tageszelle. Mit − und + in der
-Überschrift klappst du die Klassenmatrix ein und aus.
+Danach gleicht die App im Hintergrund die betroffenen Tage ab.
+Falls der vorhandene Stand nicht passt, lädt sie die Berichte der
+betroffenen Klasse. «Schließen» führt direkt zur Matrix zurück.
+Das ↻ in der Überschrift aktualisiert die Klasse. Mit − und +
+klappst du die Klassenmatrix ein und aus.
 
 • anwesend oder kein Fehlzeiteintrag, │ Fehlzeit, E entschuldigte
 Fehlzeit, + verspätet, │+ oder E+ Fehlzeit und Verspätung,
@@ -108,14 +110,14 @@ Internetverbindung.
 Ohne lokale Speicherung bleiben die Berichte für die Auswertung im
 Arbeitsspeicher. Unter Einstellungen → Datenschutzmodus kannst du
 «Daten auf dem Gerät speichern» aktivieren. Die App speichert dann
-vollständige Matrizen mit Tagesdetails und Abrufzeitpunkt. Sie
+Matrizen mit Tagesdetails, offene Stunden und Lehrstoffentwürfe. Sie
 verschlüsselt die Daten mit AES-256-GCM und leitet den Schlüssel
 beim Entsperren über einen gerätegebundenen Windows-Hello-Passkey ab.
 Dafür ist Windows 11 ab 24H2 mit PRF-Unterstützung nötig. Die App
 zeigt nach dem Entsperren zunächst den gespeicherten Stand und
-aktualisiert die geöffnete Ansicht im Hintergrund alle fünf Minuten.
-Beim Abmelden oder beim Deaktivieren löscht sie die gespeicherten
-Matrizen. Einstellungen, Datenspeicher und die optional gemerkte
+prüft die sichtbare Matrix im Hintergrund alle fünf Minuten.
+Beim Abmelden oder beim Deaktivieren löscht sie den Datenspeicher.
+Einstellungen, Datenspeicher und die optional gemerkte
 Sitzung liegen unter %LOCALAPPDATA%\WebUntis-Auswertung.
 
 QUELLCODE
@@ -135,8 +137,8 @@ Metadatendatei über -ArtifactSigningDll und -ArtifactSigningMetadata
 
 UPDATES VERÖFFENTLICHEN
 GitHub Actions erstellt bei einer neuen Projektversion auf main
-ein öffentliches Release mit einem Tag wie v3.0.0. Manuell lässt
+ein öffentliches Release mit einem Tag wie v3.1.0. Manuell lässt
 sich der Build in GitHub unter Actions → Windows-Release starten.
 Bei einem manuell veröffentlichten Release das Setup
-WebUntis-FehlzeitenMX-3.0-Setup-x64.exe anhängen und das Release
+WebUntis-FehlzeitenMX-3.1-Setup-x64.exe anhängen und das Release
 als «Latest» markieren.

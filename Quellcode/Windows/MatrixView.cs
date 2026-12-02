@@ -46,6 +46,7 @@ internal sealed class MatrixView : UserControl
     public bool IsShowingDeviceCopy => matrix != null && savedStand;
     public event Action<MatrixView, DayDetails>? DaySelected;
     public event Action<MatrixView, AttendanceMatrix, Student, DateOnly, Point, bool>? AbsenceRequested;
+    public event Action? RefreshRequested;
 
     public MatrixView(bool stacked, bool throughToday = false, string? collapsibleClass = null)
     {
@@ -67,6 +68,13 @@ internal sealed class MatrixView : UserControl
             var right = new Panel { Dock = DockStyle.Right, Width = 38, Padding = new Padding(4) };
             right.Controls.Add(button);
             heading.Controls.Add(right);
+            var refresh = new Button { Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat, Text = "↻",
+                BackColor = Surface, ForeColor = Ink, Cursor = Cursors.Hand, AccessibleName = $"{collapsibleClass} aktualisieren" };
+            refresh.FlatAppearance.BorderColor = Line;
+            refresh.Click += (_, _) => RefreshRequested?.Invoke();
+            var refreshSlot = new Panel { Dock = DockStyle.Right, Width = 38, Padding = new Padding(4) };
+            refreshSlot.Controls.Add(refresh);
+            heading.Controls.Add(refreshSlot);
             button.Click += (_, _) =>
             {
                 collapsed = !collapsed;
@@ -209,6 +217,8 @@ internal sealed class MatrixView : UserControl
         dataStand.Show();
         FitStamp();
     }
+
+    public bool NeedsRefresh => refreshRequired;
 
     public void MarkForRefresh()
     {
