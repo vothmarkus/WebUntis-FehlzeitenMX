@@ -5,9 +5,11 @@ namespace WebUntisAuswertung.Mobile;
 internal sealed partial class MatrixPage
 {
     private readonly BrowserSurface refreshBrowser = new() { InputTransparent = true, Opacity = 0 };
+    private readonly BrowserSurface supplementBrowser = new() { InputTransparent = true, Opacity = 0 };
     private readonly Dictionary<string, int> editRevisions = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim matrixWrites = new(1);
     private AndroidReports? refreshReports;
+    private AndroidReports? supplementReports;
     private CancellationTokenSource? deckRefresh;
     private TaskCompletionSource? deckRefreshFinished;
     private double deckProgress;
@@ -161,7 +163,16 @@ internal sealed partial class MatrixPage
         var previous = refreshBrowser.Browser;
         if (refreshBrowser.GetBrowser() is not { } view) return null;
         if (!ReferenceEquals(view, previous)) refreshReports = null;
-        return refreshReports ??= new AndroidReports(view, _ => { }, _ => Task.CompletedTask, _ => Task.CompletedTask);
+        return refreshReports ??= new AndroidReports(view, _ => { }, _ => Task.CompletedTask, _ => Task.CompletedTask,
+            getSupplementReports: GetSupplementReports);
+    }
+
+    private AndroidReports? GetSupplementReports()
+    {
+        var previous = supplementBrowser.Browser;
+        if (supplementBrowser.GetBrowser() is not { } view) return null;
+        if (!ReferenceEquals(view, previous)) supplementReports = null;
+        return supplementReports ??= new AndroidReports(view, _ => { }, _ => Task.CompletedTask, _ => Task.CompletedTask);
     }
 
     private static bool NeedsRefresh(AttendanceMatrix? matrix, ReportRange range) =>
@@ -178,7 +189,7 @@ internal sealed partial class MatrixPage
         card.ShowMatrix(matrix);
         var stored = await SaveAsync();
         if (!prepareAbsences || !hasAbsences || !CanSave()) return stored;
-        var prepared = await service.PrepareAbsencesAsync(choice, data.Range, token);
+        var prepared = await (GetSupplementReports() ?? service).PrepareAbsencesAsync(choice, data.Range, token);
         token.ThrowIfCancellationRequested();
         if (prepared == null || !CanSave()) return stored;
         matrix.PreparedAbsences = prepared;

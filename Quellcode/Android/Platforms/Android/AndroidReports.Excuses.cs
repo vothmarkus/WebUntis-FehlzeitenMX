@@ -25,12 +25,12 @@ internal sealed partial class AndroidReports
         bool requireFresh = false)
     {
         var selection = new ReportSelection(choice.Id, range.From, range.To);
-        if (!requireFresh && PreparedPage is { } existing && existing.Selection == selection) return existing.Rows;
-
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        await supplements.WaitAsync(token);
         try
         {
+            if (!requireFresh && PreparedPage is { } existing && existing.Selection == selection) return existing.Rows;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(10));
             OpenAbsenceList(requireFresh);
             preparedAbsences = null;
             var state = await WaitForAbsencesAsync(choice.Name, selection, deadline.Token, entireClass: true);
@@ -40,6 +40,7 @@ internal sealed partial class AndroidReports
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
         catch (WebUntisSignInRequiredException) when (!requireFresh) { return null; }
         catch (Exception error) when (ReportFailure(error)) { return null; }
+        finally { supplements.Release(); }
     }
 
     public async Task<AbsenceListEntry[]> ReadAbsenceActionsAsync(AttendanceMatrix matrix, Student student, DateOnly day,

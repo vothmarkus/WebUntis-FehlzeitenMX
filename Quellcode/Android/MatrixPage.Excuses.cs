@@ -57,6 +57,7 @@ internal sealed partial class MatrixPage
         try
         {
             var service = GetRefreshReports() ?? throw new InvalidOperationException(MobileWebView.RendererMessage);
+            var absenceReader = GetSupplementReports() ?? service;
             while (pendingExcuses.Count > 0)
             {
                 token.ThrowIfCancellationRequested();
@@ -70,11 +71,11 @@ internal sealed partial class MatrixPage
                 var batchUnconfirmed = batch.Length;
                 try
                 {
-                    var rows = await service.PrepareAbsencesAsync(choice, days, token, requireFresh: true);
+                    var rows = await absenceReader.PrepareAbsencesAsync(choice, days, token, requireFresh: true);
                     if (batch.Any(edit => !Confirmed(edit, rows)))
                     {
                         await Task.Delay(1200, token);
-                        rows = await service.PrepareAbsencesAsync(choice, days, token, requireFresh: true);
+                        rows = await absenceReader.PrepareAbsencesAsync(choice, days, token, requireFresh: true);
                     }
                     var progress = new InlineProgress<string>(message => refreshStatus.Text = $"{choice.Name} · {message}");
                     var data = await service.MatrixAsync(choice, reportRange, progress, token, allowSignIn: false,

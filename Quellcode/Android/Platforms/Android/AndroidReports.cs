@@ -11,7 +11,8 @@ internal sealed class WebUntisSignInRequiredException()
     : Exception("Melde dich bei WebUntis an, um die Daten zu aktualisieren.");
 
 internal sealed partial class AndroidReports(MobileWebView view, Action<bool> showLogin, Func<bool, Task> showExcuse,
-    Func<CancellationToken, Task> sessionConfirmed, AndroidMatrixCache? loginStore = null) : IReportSupplement
+    Func<CancellationToken, Task> sessionConfirmed, AndroidMatrixCache? loginStore = null,
+    Func<AndroidReports?>? getSupplementReports = null) : IReportSupplement
 {
     private static readonly Uri School = new(Origin);
     private readonly Dictionary<int, SchoolPeriod[]> schoolPeriods = [];
@@ -164,17 +165,18 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
             await SelectYearAsync(year, token);
             await OpenReportsAsync(progress, token, allowSignIn: allowMatrixSignIn);
         }
-        start = await ConfigureRangeAsync(selection, token);
-        if (currentClass is { } choice && !start.Classes.Any(item =>
+        var selected = await ConfigureRangeAsync(selection, token, includeClasses: currentClass != null);
+        if (currentClass is { } choice && !selected.Classes.Any(item =>
                 item.Id == choice.Id && item.Name.Equals(choice.Name, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("Die gewählte Klasse fehlt im Berichtsformular für diesen Zeitraum. Aktualisiere die Klassenliste.");
-        if (start.ClassId != selection.ClassId)
+        if (selected.ClassId != selection.ClassId)
         {
+            var beforeClassChange = selected;
             Check(await CommandAsync("selectClass", token, selection));
-            start = await WaitForFormAsync(selection, state => state.HasStudentFilter &&
-                (state.FormStamp != start.FormStamp || state.RosterStamp != start.RosterStamp), token);
+            await WaitForFormAsync(selection, state => state.HasStudentFilter &&
+                (state.FormStamp != beforeClassChange.FormStamp || state.RosterStamp != beforeClassChange.RosterStamp), token);
+            selected = await ConfigureRangeAsync(selection, token);
         }
-        var selected = await ConfigureRangeAsync(selection, token);
         if (selected.ClassId != selection.ClassId)
             throw new InvalidOperationException("WebUntis hat beim Einstellen des Zeitraums die Klasse gewechselt.");
         if (!selected.AllStudents)
@@ -184,13 +186,13 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
         }
     }
 
-    private async Task<ReportState> ConfigureRangeAsync(ReportSelection selection, CancellationToken token)
+    private async Task<ReportState> ConfigureRangeAsync(ReportSelection selection, CancellationToken token, bool includeClasses = false)
     {
         var waiting = Stopwatch.StartNew();
         string? changed = null;
         do
         {
-            var state = await CommandAsync("configureRange", token, selection, includeClasses: true, waitForFormStamp: changed);
+            var state = await CommandAsync("configureRange", token, selection, includeClasses: includeClasses, waitForFormStamp: changed);
             if (state.Error != null || state.Stage is "login" or "external") Check(state);
             if (state.RangeReady) return state;
             if (state.ChangedField != null) changed = state.FormStamp;
@@ -432,20 +434,19 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
         return schoolPeriods[year] = parsed.Select(period => period!).ToArray();
     }
 
-    public async Task<OpenPeriod[]> OpenPeriodsAsync(int year, IProgress<string> progress, CancellationToken token)
-    {
-        await supplements.WaitAsync(token);
-        try
-        {
-            await OpenPeriodsPageAsync(year, progress, token, allowSignIn: true);
-            return await OpenPeriodReader.ReadAsync((action, readToken) => ReadOpenPeriodPageAsync(action, year, readToken), token)
-                ?? throw new InvalidOperationException("WebUntis hat die offenen Stunden für das aktuelle Schuljahr nicht vollständig geliefert.");
-        }
-        finally { supplements.Release(); }
-    }
-
     private async Task<ReportState?> SupplementAsync(string address, string action, ReportSelection? selection, int year,
         ReportKind kind, string? className, Func<ReportState, bool> accept, CancellationToken token, bool reusePage = false)
+    {
+        if (getSupplementReports?.Invoke() is { } worker)
+        {
+            try { return await worker.ReadSupplementAsync(address, action, selection, year, kind, className, accept, token, reusePage); }
+            catch (WebUntisSignInRequiredException) { token.ThrowIfCancellationRequested(); }
+        }
+        return await ReadSupplementAsync(address, action, selection, year, kind, className, accept, token, reusePage);
+    }
+
+    private async Task<ReportState?> ReadSupplementAsync(string address, string action, ReportSelection? selection, int year,
+        ReportKind kind, string? className, Func<ReportState, bool> accept, CancellationToken token, bool reusePage)
     {
         await supplements.WaitAsync(token);
         try

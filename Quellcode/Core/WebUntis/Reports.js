@@ -100,7 +100,7 @@ function reportCommand(request) {
         if (documents.some(loginForm) || loginRoute) return { stage: "login" };
         if (location.pathname.replace(/\/$/, "") !== "/open-periods") return {};
         if (globalYear && globalYear !== String(request.targetSchoolYear)) return { stage: "wrongYear" };
-        return readOpenPeriods();
+        return { ...readOpenPeriods(), globalYear };
     }
     if (["openPeriodForm", "fillOpenPeriodContent", "submitOpenPeriodForm"].includes(request.action)) {
         if (documents.some(loginForm) || loginRoute) return { stage: "login" };

@@ -9,15 +9,46 @@ internal sealed record OpenPeriodUpdate(OpenPeriod? Period, string? Issue = null
 
 internal sealed partial class AndroidReports
 {
-    private async Task OpenPeriodsPageAsync(int year, IProgress<string> progress, CancellationToken token, bool allowSignIn)
+    public async Task<OpenPeriod[]> OpenPeriodsAsync(int year, IProgress<string> progress, CancellationToken token,
+        bool allowSignIn = true)
     {
+        await supplements.WaitAsync(token);
+        try
+        {
+            var entries = await WithOpenPeriodsPageAsync(year, progress, token, allowSignIn, command => OpenPeriodReader.ReadAsync(command, token))
+                ?? throw new InvalidOperationException("WebUntis hat die offenen Stunden für das aktuelle Schuljahr nicht vollständig geliefert.");
+            await sessionConfirmed(token);
+            return entries;
+        }
+        finally { supplements.Release(); }
+    }
+
+    private async Task<T> WithOpenPeriodsPageAsync<T>(int year, IProgress<string> progress, CancellationToken token, bool allowSignIn,
+        Func<Func<string, CancellationToken, Task<ReportState?>>, Task<T>> read)
+    {
+        try { return await ReadAsync(requireYear: true); }
+        catch (OpenPeriodsSchoolYearException) { }
+        catch (WebUntisSignInRequiredException) when (allowSignIn) { }
+
         var reportPage = await OpenReportsAsync(progress, token, allowSignIn: allowSignIn);
         if (reportPage.GlobalYear is { } shown && shown != year.ToString(CultureInfo.InvariantCulture))
             await SelectYearAsync(year, token);
+        return await ReadAsync(requireYear: false);
 
-        progress.Report("Offene Stunden werden aus WebUntis geladen …");
-        reload = true;
-        view.Go(OpenPeriods);
+        Task<T> ReadAsync(bool requireYear)
+        {
+            token.ThrowIfCancellationRequested();
+            progress.Report("Offene Stunden werden aus WebUntis geladen …");
+            reload = true;
+            view.Go(OpenPeriods);
+            return read(async (command, readToken) =>
+            {
+                var state = await ReadOpenPeriodPageAsync(command, year, readToken);
+                if (state?.Stage == "wrongYear" || requireYear && state is { OpenPeriods: not null, GlobalYear: null })
+                    throw new OpenPeriodsSchoolYearException();
+                return state;
+            });
+        }
     }
 
     private async Task<ReportState?> ReadOpenPeriodPageAsync(string action, int year, CancellationToken token,
@@ -27,8 +58,8 @@ internal sealed partial class AndroidReports
         if (view.MainStatus == 401) throw new WebUntisSignInRequiredException();
         if (view.MainStatus >= 400 || view.MainLoadFailed) return null;
         var state = await CommandAsync(action, token, year: year, period: period, periodAction: periodAction,
-            originalPeriodForm: original, periodNewContent: content);
-        if (state.Stage is "login" or "external") throw new WebUntisSignInRequiredException();
+            originalPeriodForm: original, periodNewContent: content, openBrowserLogin: !IsPage(OpenPeriods));
+        if (state.Stage is "login" or "external" or "browserWelcome") throw new WebUntisSignInRequiredException();
         return state;
     }
 
@@ -113,9 +144,8 @@ internal sealed partial class AndroidReports
 
     private async Task<OpenPeriod?> FindOpenPeriodAsync(OpenPeriod period, int year, IProgress<string> progress, CancellationToken token)
     {
-        await OpenPeriodsPageAsync(year, progress, token, allowSignIn: false);
-        var (reliable, current) = await OpenPeriodReader.FindAsync(period,
-            (command, readToken) => ReadOpenPeriodPageAsync(command, year, readToken), token);
+        var (reliable, current) = await WithOpenPeriodsPageAsync(year, progress, token, allowSignIn: false,
+            command => OpenPeriodReader.FindAsync(period, command, token));
         if (!reliable) throw new InvalidOperationException("WebUntis hat den aktuellen Stand dieser Stunde nicht vollständig geliefert.");
         return current;
     }
@@ -148,4 +178,7 @@ internal sealed partial class AndroidReports
 
     private Task<bool> TapPeriodControlAsync(ReportState? state, CancellationToken token) =>
         state is { OpenPeriodX: { } x, OpenPeriodY: { } y } ? view.TapAsync(x, y, token) : Task.FromResult(false);
+
+    private sealed class OpenPeriodsSchoolYearException()
+        : InvalidOperationException("WebUntis hat das Schuljahr der offenen Stunden nicht bestätigt.");
 }

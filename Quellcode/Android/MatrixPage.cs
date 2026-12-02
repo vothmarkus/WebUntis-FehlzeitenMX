@@ -140,6 +140,7 @@ internal sealed partial class MatrixPage : ContentPage
         root = new Grid { IsClippedToBounds = true };
         root.Add(refreshBrowser);
         root.Add(periodBrowser);
+        root.Add(supplementBrowser);
         root.Add(workspace);
         root.Add(detailLayer);
         root.Add(browserLayer);
@@ -438,6 +439,7 @@ internal sealed partial class MatrixPage : ContentPage
             browser.Handler?.DisconnectHandler();
             refreshBrowser.Handler?.DisconnectHandler();
             periodBrowser.Handler?.DisconnectHandler();
+            supplementBrowser.Handler?.DisconnectHandler();
             lifetime.Dispose();
         }
     }
@@ -863,7 +865,7 @@ internal sealed partial class MatrixPage : ContentPage
             cancellation.Token.ThrowIfCancellationRequested();
             if (reports == null)
             {
-                reports = new AndroidReports(view, ShowLogin, ShowExcuseAsync, ConfirmSessionAsync, cache);
+                reports = new AndroidReports(view, ShowLogin, ShowExcuseAsync, ConfirmSessionAsync, cache, GetSupplementReports);
                 view.LoginAddressChanged += UpdateLoginAddress;
             }
             await action(reports, progress, cancellation.Token);
@@ -1101,8 +1103,10 @@ internal sealed partial class MatrixPage : ContentPage
             pendingExcuses.Clear();
             excuseSyncIssue = null;
             refreshReports = null;
+            supplementReports = null;
             if (refreshBrowser.Browser is { RendererGone: false } refreshView) refreshView.Go("about:blank");
             if (periodBrowser.Browser is { RendererGone: false } periodView) periodView.Go("about:blank");
+            if (supplementBrowser.Browser is { RendererGone: false } supplementView) supplementView.Go("about:blank");
             schoolYear = selectedRange = null;
             classes = [];
             FillClassPicker();

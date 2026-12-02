@@ -103,10 +103,20 @@ internal sealed partial class MatrixPage
             try
             {
                 var year = OpenPeriodsSchoolYear;
-                var entries = await service.OpenPeriodsAsync(year, progress, token);
+                var entries = await ReadAsync();
                 token.ThrowIfCancellationRequested();
                 var stored = await RememberOpenPeriodsAsync(new(year, DateTimeOffset.Now, entries), token);
                 status.Text = stored ? "Offene Stunden aktualisiert" : "Offene Stunden geladen · Speichern auf dem Gerät fehlgeschlagen";
+
+                async Task<OpenPeriod[]> ReadAsync()
+                {
+                    if (sessionReady)
+                    {
+                        try { return await GetPeriodReports().OpenPeriodsAsync(year, progress, token, allowSignIn: false); }
+                        catch (WebUntisSignInRequiredException) { token.ThrowIfCancellationRequested(); }
+                    }
+                    return await service.OpenPeriodsAsync(year, progress, token);
+                }
             }
             finally { periodRequests.Release(); }
         });
