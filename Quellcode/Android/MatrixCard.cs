@@ -23,6 +23,7 @@ internal sealed class MatrixCard : ContentView
     private int deckIndex, deckCount;
 
     public AttendanceMatrix? Matrix { get; private set; }
+    public MatrixData? Data { get; private set; }
     public bool IsFromDevice => fromDevice;
     public bool HasHeading => header.IsVisible;
     public event Action<AttendanceMatrix, Student, DateOnly, DayCell>? DaySelected;
@@ -135,6 +136,7 @@ internal sealed class MatrixCard : ContentView
     public void Clear(string name, string text)
     {
         Matrix = null;
+        Data = null;
         className = name;
         UpdateHeading();
         message.Text = text;
@@ -142,10 +144,11 @@ internal sealed class MatrixCard : ContentView
         UpdateVisibility();
     }
 
-    public void ShowMatrix(AttendanceMatrix value, bool fromDevice = false)
+    public void ShowMatrix(AttendanceMatrix value, MatrixData? data, bool fromDevice = false)
     {
         var sameClass = Matrix is { } current && current.ClassId == value.ClassId && current.From == value.From;
         Matrix = value;
+        Data = data;
         this.fromDevice = fromDevice;
         className = value.ClassName;
         UpdateHeading();

@@ -15,6 +15,8 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
     Func<AndroidReports?>? getSupplementReports = null) : IReportSupplement
 {
     private static readonly Uri School = new(Origin);
+    // The WebViews share one session. Associate each CSV link with its request before starting another export.
+    private static readonly SemaphoreSlim CsvExports = new(1);
     private readonly Dictionary<int, SchoolPeriod[]> schoolPeriods = [];
     private readonly SemaphoreSlim supplements = new(1);
     private bool reload = true;
@@ -48,7 +50,8 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
     }
 
     public async Task<MatrixData> MatrixAsync(Student choice, ReportRange range, IProgress<string> progress,
-        CancellationToken token, bool allowSignIn, bool afterExcuse = false, Action<int, int>? reportProgress = null)
+        CancellationToken token, bool allowSignIn, bool afterExcuse = false, Action<int, int>? reportProgress = null,
+        bool includeTimetable = true, AbsenceNote[]? preparedNotes = null)
     {
         var selection = new ReportSelection(choice.Id, range.From, range.To);
         currentClass = choice;
@@ -58,24 +61,10 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
             await PrepareAsync(selection, progress, token);
             var roster = await ReadRosterAsync(selection, token);
             var batch = new ReportBatch(roster, choice.Id);
-            var completed = 0;
-            foreach (var kind in Automatic)
-            {
-                try
-                {
-                    if (reload) await PrepareAsync(selection, progress, token);
-                    var content = await FetchReportAsync(selection, kind, progress, token);
-                    if (content == null) batch.EmptyReports.Add(kind);
-                    else batch.Csvs.Add(new ReportCsv(kind, content));
-                }
-                catch (Exception error) when (ReportFailure(error))
-                {
-                    batch.Notes.Add($"{CsvReport.Label(kind)} · {error.Message}");
-                    reload = true;
-                }
-                reportProgress?.Invoke(++completed, MatrixSteps);
-            }
-            return await ReportAnalysis.ReadAsync(choice.Name, range, batch, this, progress, token, afterExcuse: afterExcuse);
+            var kinds = includeTimetable ? Automatic : Automatic.Where(kind => kind != ReportKind.Timetable).ToArray();
+            await CollectReportsAsync(selection, kinds, batch, progress, token, reportProgress);
+            return await ReportAnalysis.ReadAsync(choice.Name, range, batch, this, progress, token,
+                preparedNotes == null ? null : Task.FromResult<AbsenceNote[]?>(preparedNotes), afterExcuse);
         }
         catch { reload = true; throw; }
         finally
@@ -84,6 +73,56 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
             allowMatrixSignIn = false;
             showLogin(false);
         }
+    }
+
+    private async Task CollectReportsAsync(ReportSelection selection, IReadOnlyList<ReportKind> kinds, ReportBatch batch,
+        IProgress<string> progress, CancellationToken token, Action<int, int>? reportProgress)
+    {
+        using var transfers = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var pending = new List<Task<(ReportKind Kind, byte[]? Content, string? Error)>>(kinds.Count);
+        var completed = 0;
+        try
+        {
+            foreach (var kind in kinds)
+            {
+                try
+                {
+                    if (reload) await PrepareAsync(selection, progress, transfers.Token);
+                    var download = await RequestReportAsync(selection, kind, progress, transfers.Token);
+                    pending.Add(CollectAsync(kind, download));
+                }
+                catch (Exception error) when (ReportFailure(error))
+                {
+                    reload = true;
+                    pending.Add(Task.FromResult<(ReportKind, byte[]?, string?)>((kind, null, error.Message)));
+                    ReportCompleted();
+                }
+            }
+            var results = await Task.WhenAll(pending);
+            token.ThrowIfCancellationRequested();
+            foreach (var (kind, content, error) in results)
+            {
+                if (error != null) batch.Notes.Add($"{CsvReport.Label(kind)} · {error}");
+                else if (content == null) batch.EmptyReports.Add(kind);
+                else batch.Csvs.Add(new ReportCsv(kind, content));
+            }
+        }
+        catch
+        {
+            transfers.Cancel();
+            await Task.WhenAll(pending);
+            throw;
+        }
+
+        async Task<(ReportKind, byte[]?, string?)> CollectAsync(ReportKind kind, Task<byte[]?> download)
+        {
+            try { return (kind, await download, null); }
+            catch (OperationCanceledException) when (transfers.IsCancellationRequested) { return (kind, null, null); }
+            catch (Exception error) when (ReportFailure(error)) { return (kind, null, error.Message); }
+            finally { if (!transfers.IsCancellationRequested) ReportCompleted(); }
+        }
+
+        void ReportCompleted() => reportProgress?.Invoke(++completed, kinds.Count + 1);
     }
 
     public async Task SignOutAsync()
@@ -233,6 +272,21 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
     private async Task<byte[]?> FetchReportAsync(ReportSelection selection, ReportKind kind, IProgress<string> progress,
         CancellationToken token, LessonChoice? lesson = null)
     {
+        var download = await RequestReportAsync(selection, kind, progress, token, lesson);
+        return await download;
+    }
+
+    private async Task<Task<byte[]?>> RequestReportAsync(ReportSelection selection, ReportKind kind, IProgress<string> progress,
+        CancellationToken token, LessonChoice? lesson = null)
+    {
+        await CsvExports.WaitAsync(token);
+        try { return await RequestAsync(selection, kind, progress, token, lesson); }
+        finally { CsvExports.Release(); }
+    }
+
+    private async Task<Task<byte[]?>> RequestAsync(ReportSelection selection, ReportKind kind, IProgress<string> progress,
+        CancellationToken token, LessonChoice? lesson)
+    {
         var label = lesson?.Subject ?? (selection.ExcusedOnly ? "Entschuldigte Fehlzeiten" : CsvReport.Label(kind));
         if (lesson == null)
         {
@@ -247,6 +301,8 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
         var id = Guid.NewGuid().ToString("N");
         var stage = lesson == null ? "reports" : "lessonReport";
         var year = SchoolYears.StartYear(selection.From);
+        string csvUrl;
+        string csvUserAgent;
         view.PendingExport = export;
         try
         {
@@ -272,7 +328,11 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
                 {
                     var download = await export.Download.Task;
                     progress.Report($"{label} · CSV wird gelesen …");
-                    return await DownloadAsync(download, id, export.Token);
+                    if (!IsReadyCsvLink(download.Url))
+                        return Task.FromResult(await DownloadAsync(download, id, export.Token));
+                    csvUrl = download.Url;
+                    csvUserAgent = download.UserAgent;
+                    break;
                 }
                 status = await CommandAsync("exportStatus", export.Token, exportId: id);
                 if (status.AmbiguousCsvLinks)
@@ -281,9 +341,11 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
                 {
                     if (!IsReadyCsvLink(url)) throw new InvalidOperationException("Der CSV-Link gehört nicht zur Berichtsseite der Schule.");
                     progress.Report($"{label} · CSV wird gelesen …");
-                    return await DownloadHttpAsync(url, view.UserAgent, export.Token);
+                    csvUrl = url;
+                    csvUserAgent = view.UserAgent;
+                    break;
                 }
-                if (export.Empty || status.EmptyReport) return null;
+                if (export.Empty || status.EmptyReport) return Task.FromResult<byte[]?>(null);
                 if (view.MainStatus is 401 or 403) throw new InvalidOperationException("WebUntis hat den Bericht abgelehnt.");
                 await Task.WhenAny(export.Download.Task, Task.Delay(220, export.Token));
             }
@@ -304,6 +366,8 @@ internal sealed partial class AndroidReports(MobileWebView view, Action<bool> sh
                 catch (Exception error) when (ReportFailure(error)) { reload = true; }
             }
         }
+        // A ready report has its own link. Its HTTP transfer no longer needs the report form.
+        return DownloadHttpAsync(csvUrl, csvUserAgent, token);
     }
 
     private static Task<byte[]?> DownloadHttpAsync(string address, string userAgent, CancellationToken token)

@@ -59,6 +59,54 @@ public sealed class ReportAnalysisTests
         Assert.Equal(timetableReturned, matrix.Notes.Length == 0);
     }
 
+    [Fact]
+    public void RefreshesAnExcusedDayWithoutReplacingOtherDaysOrTheirTimetable()
+    {
+        var (snapshot, update) = ExcuseUpdate();
+
+        var merged = Assert.IsType<MatrixData>(snapshot.WithRefreshedAttendance(update));
+        var matrix = merged.Build();
+
+        Assert.True(matrix.HasCompleteReports);
+        Assert.Equal(snapshot.FetchedAt, merged.FetchedAt);
+        Assert.Same(snapshot.Reports[2], merged.Reports[2]);
+        Assert.Equal(DayMark.Absent, matrix.Cells[(Alex.Id, Day.AddDays(-1))].Mark);
+        Assert.Equal(DayMark.ExcusedAbsence, matrix.Cells[(Alex.Id, Day)].Mark);
+        Assert.Equal("Alter Text", Assert.Single(matrix.Cells[(Alex.Id, Day.AddDays(-1))].AbsenceNotes!).Text);
+        Assert.Equal("Neuer Text", Assert.Single(matrix.Cells[(Alex.Id, Day)].AbsenceNotes!).Text);
+    }
+
+    [Fact]
+    public void ScopedUpdatesRequireTheSameClassRosterAndBothAttendanceReports()
+    {
+        var (snapshot, update) = ExcuseUpdate();
+
+        Assert.Null(snapshot.WithRefreshedAttendance(update with { ClassId = "andere Klasse" }));
+        Assert.Null(snapshot.WithRefreshedAttendance(update with { Students = [Sam] }));
+        Assert.Null(snapshot.WithRefreshedAttendance(update with { Range = new ReportRange(Day, Day.AddDays(1)) }));
+        Assert.Null(snapshot.WithRefreshedAttendance(update with { Reports = [update.Reports[0]] }));
+    }
+
+    private static (MatrixData Snapshot, MatrixData Update) ExcuseUpdate()
+    {
+        var priorDay = Day.AddDays(-1);
+        var oldAbsence = new AttendanceEntry(Alex.Name, Alex.Id, priorDay, EntryKind.Absent, Excuse.Unexcused, Period: "1");
+        var changed = oldAbsence with { Day = Day };
+        var absences = new Report(ReportKind.Absences, [oldAbsence, changed], [], []);
+        var lateness = new Report(ReportKind.Lateness, [], [], []);
+        var timetable = new Report(ReportKind.Timetable, [], [new(priorDay, Period: "1"), new(Day, Period: "1")], []);
+        var note = new AbsenceNote(Alex.Name, priorDay, Day, "", "Alter Text", "");
+        var stored = new MatrixData("Testklasse", "202", new ReportRange(priorDay, Day),
+            new DateTimeOffset(2026, 9, 8, 12, 0, 0, TimeSpan.Zero), [Alex], [absences, lateness, timetable], [note], []);
+        return (stored, stored with
+        {
+            Range = Range,
+            FetchedAt = stored.FetchedAt.AddHours(1),
+            Reports = [absences with { Entries = [changed with { Excuse = Excuse.Excused }] }, lateness],
+            AbsenceNotes = [note with { From = Day, Text = "Neuer Text" }]
+        });
+    }
+
     private static async Task<AttendanceMatrix> AnalyzeAsync(ReportBatch batch)
     {
         var data = await ReportAnalysis.ReadAsync("Testklasse", Range, batch, new UnexpectedSupplement(),

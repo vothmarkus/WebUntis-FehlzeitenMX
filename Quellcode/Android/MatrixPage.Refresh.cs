@@ -17,18 +17,19 @@ internal sealed partial class MatrixPage
     private string? editingClassId;
     private bool changingSession;
 
-    private async Task RefreshDeckAsync(bool force = false, bool automatic = false)
+    private async Task RefreshDeckAsync(bool force = false, bool automatic = false, bool allClasses = false)
     {
-        if (!sessionReady || locked || restoring || changingSession || changingSelection || Window == null ||
-            deckRefresh != null || schoolYear is not { } year) return;
+        if (!CanStart()) return;
         if (pendingExcuses.Count > 0)
         {
             await RefreshExcusesAsync();
-            return;
+            if (!allClasses || pendingExcuses.Count > 0 || !CanStart()) return;
         }
-        var annual = year.ThroughToday();
-        var pending = deck.Entries.Where(entry => entry.Class.Id != editingClassId && (force || NeedsRefresh(entry.Card.Matrix, annual)))
-            .OrderBy(entry => entry != deck.Active).ToArray();
+        var annual = schoolYear!.ThroughToday();
+        var active = deck.Active;
+        var pending = deck.Entries.Where(entry => (allClasses || entry == active) &&
+                entry.Class.Id != editingClassId && (force || NeedsRefresh(entry.Card.Matrix, annual)))
+            .OrderBy(entry => entry != active).ToArray();
         if (pending.Length == 0) return;
 
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -38,7 +39,7 @@ internal sealed partial class MatrixPage
         automaticDeckRefresh = automatic;
         var token = cancellation.Token;
         deckProgress = 0;
-        refreshStatus.Text = "Klassen werden aktualisiert …";
+        refreshStatus.Text = pending.Length == 1 ? $"{pending[0].Class.Name} wird aktualisiert …" : "Klassen werden aktualisiert …";
         UpdateControls();
         try
         {
@@ -73,7 +74,7 @@ internal sealed partial class MatrixPage
                             }
                             else
                             {
-                                if (card.Matrix is not { HasCompleteReports: true }) card.ShowMatrix(matrix);
+                                if (card.Matrix is not { HasCompleteReports: true }) card.ShowMatrix(matrix, data);
                                 incomplete++;
                             }
                         }
@@ -101,8 +102,9 @@ internal sealed partial class MatrixPage
                 bool CanPublish() => !locked && !token.IsCancellationRequested &&
                     editingClassId != choice.Id && editRevisions.GetValueOrDefault(choice.Id) == revision;
             }
-            ReportResult(!stored ? "Neue Daten geöffnet · Speichern fehlgeschlagen" :
-                incomplete == 0 ? $"{updated} Klassen aktualisiert" : $"{updated} aktualisiert · {incomplete} Abrufe unvollständig");
+            ReportResult(!stored ? "Neue Daten geöffnet · Speichern fehlgeschlagen" : incomplete > 0
+                ? $"{updated} aktualisiert · {incomplete} Abrufe unvollständig"
+                : pending.Length == 1 && updated == 1 ? $"{pending[0].Class.Name} aktualisiert" : $"{updated} Klassen aktualisiert");
 
             void ShowProgress(int completed)
             {
@@ -139,6 +141,9 @@ internal sealed partial class MatrixPage
             finally { completion.TrySetResult(); }
         }
         if (!token.IsCancellationRequested && signInRequired && !sessionReady) await CheckSessionAsync();
+
+        bool CanStart() => sessionReady && !locked && !restoring && !changingSession && !changingSelection &&
+            Window != null && deckRefresh == null && schoolYear != null;
 
         void ResetEmptyCard(MatrixCard card, Student choice, string message)
         {
@@ -186,13 +191,14 @@ internal sealed partial class MatrixPage
         var hasAbsences = classSelection.Teachers.Contains(choice.Id) && matrix.Cells.Values.Any(HasExcusableEntries);
         if (hasAbsences && matrix.PreparedAbsences == null && card.Matrix is { } previous && previous.From == matrix.From)
             matrix.PreparedAbsences = previous.PreparedAbsences;
-        card.ShowMatrix(matrix);
+        card.ShowMatrix(matrix, data);
         var stored = await SaveAsync();
-        if (!prepareAbsences || !hasAbsences || !CanSave()) return stored;
+        if (!prepareAbsences || !hasAbsences || matrix.PreparedAbsences != null ||
+            !ReferenceEquals(card, ActiveCard) || !CanSave()) return stored;
         var prepared = await (GetSupplementReports() ?? service).PrepareAbsencesAsync(choice, data.Range, token);
         token.ThrowIfCancellationRequested();
         if (prepared == null || !CanSave()) return stored;
-        matrix.PreparedAbsences = prepared;
+        matrix.PreparedAbsences = prepared.Rows;
         return await SaveAsync();
 
         bool CanSave() => ReferenceEquals(card.Matrix, matrix) && canPublish?.Invoke() != false;

@@ -108,10 +108,11 @@ internal sealed partial class MatrixPage : ContentPage
         BackgroundColor = Surface;
         matrixCard = CreateMatrixCard();
         matrixCard.Clear("", ChooseClass);
-        deck.SelectionChanged += () =>
+        deck.SelectionChanged += async () =>
         {
             ShowHeadingIfNoMatrix();
             ScheduleAbsencePreload();
+            if (section == Section.Classes && !ControlsLocked) await RefreshDeckAsync(automatic: true);
         };
         deck.ClassPickerRequested += async () => await ShowDeckPickerAsync();
         emptyText.HorizontalTextAlignment = TextAlignment.Center;
@@ -384,7 +385,7 @@ internal sealed partial class MatrixPage : ContentPage
             {
                 if (ControlsLocked || editingClassId != null || activeDialog != null || section == Section.OpenPeriods) return;
                 if (!sessionReady) await CheckSessionAsync();
-                else await RefreshDeckAsync(force: true, automatic: true);
+                else if (section == Section.Classes) await RefreshDeckAsync(automatic: true);
             };
         }
         refreshTimer.Start();
@@ -484,7 +485,11 @@ internal sealed partial class MatrixPage : ContentPage
     {
         if (ControlsLocked || menuOpen || ModalVisible ||
             Platform.CurrentActivity is not { IsFinishing: false, IsDestroyed: false } activity) return;
-        string[] actions = ["▤  Meine Klassen", "▦  Tagesmatrix", "Offene Stunden", "↓  Schüler-CSV speichern …", "⚙  Einstellungen"];
+        var showAllClasses = deck.Entries.Count > 1;
+        string[] sections = ["▤  Meine Klassen", "▦  Tagesmatrix", "Offene Stunden", "↓  Schüler-CSV speichern …"];
+        string[] actions = showAllClasses
+            ? [..sections, "↻  Alle Klassen aktualisieren", "⚙  Einstellungen"]
+            : [..sections, "⚙  Einstellungen"];
         menuOpen = true;
         int action;
         using var items = new MainMenuAdapter(activity, actions);
@@ -498,7 +503,13 @@ internal sealed partial class MatrixPage : ContentPage
             case 1: await OpenSectionAsync(Section.Matrix); break;
             case 2: await OpenSectionAsync(Section.OpenPeriods); break;
             case 3: await ExportRosterAsync(); break;
-            case 4: await ShowSettingsAsync(); break;
+            case 4 when showAllClasses:
+                if (deckRefreshFinished is { } running) await running.Task;
+                if (ControlsLocked) break;
+                if (sessionReady) await RefreshDeckAsync(force: true, allClasses: true);
+                else await LoadClassesAsync(force: true, allClasses: true);
+                break;
+            case 4 or 5: await ShowSettingsAsync(); break;
         }
     }
 
@@ -616,7 +627,7 @@ internal sealed partial class MatrixPage : ContentPage
         finally { menuOpen = false; }
     }
 
-    private async Task LoadClassesAsync(bool refreshView = true, bool force = false, bool background = false)
+    private async Task LoadClassesAsync(bool refreshView = true, bool force = false, bool background = false, bool allClasses = false)
     {
         if (changingSession) return;
         if (!background) signInDismissed = false;
@@ -625,8 +636,8 @@ internal sealed partial class MatrixPage : ContentPage
         try { opened = await RunAsync(LoadAsync, background); }
         finally { changingSession = false; }
         if (!opened || !refreshView) return;
-        if (pendingExcuses.Count > 0) _ = RefreshExcusesAsync();
-        if (section == Section.Classes) await RefreshDeckAsync(force);
+        if (pendingExcuses.Count > 0 && !allClasses) _ = RefreshExcusesAsync();
+        if (section == Section.Classes || allClasses) await RefreshDeckAsync(force, automatic: background, allClasses: allClasses);
         else if (section == Section.Matrix) await OpenDailyMatrixAsync(force);
 
         async Task LoadAsync(AndroidReports service, IProgress<string> progress, CancellationToken token)
@@ -689,7 +700,7 @@ internal sealed partial class MatrixPage : ContentPage
             {
                 var stored = await cache.ReadMatrixAsync(choice, annual, token);
                 token.ThrowIfCancellationRequested();
-                if (stored != null) card.ShowMatrix(stored, fromDevice: true);
+                if (stored is { } saved) card.ShowMatrix(saved.Matrix, saved.Data, fromDevice: true);
             }
             catch (Exception error) when (AndroidMatrixCache.StorageFailure(error))
             {
@@ -744,7 +755,7 @@ internal sealed partial class MatrixPage : ContentPage
         if (!Matches(matrixCard.Matrix))
         {
             var other = deck.Entries.FirstOrDefault(entry => entry.Class.Id == choice.Id)?.Card;
-            if (other?.Matrix is { } snapshot && Matches(snapshot)) matrixCard.ShowMatrix(snapshot, other.IsFromDevice);
+            if (other?.Matrix is { } snapshot && Matches(snapshot)) matrixCard.ShowMatrix(snapshot, other.Data, other.IsFromDevice);
             else matrixCard.Clear(choice.Name, sessionReady && !cachedOnly ? "Berichte werden geladen …" :
                 "Für diesen Zeitraum liegt kein gespeicherter Stand vor. Tippe oben auf Aktualisieren, um die Daten abzurufen.");
         }
@@ -766,7 +777,7 @@ internal sealed partial class MatrixPage : ContentPage
                 var matrix = await Task.Run(data.Build, token);
                 token.ThrowIfCancellationRequested();
                 if (matrix.HasCompleteReports || matrixCard.Matrix is not { HasCompleteReports: true })
-                    matrixCard.ShowMatrix(matrix);
+                    matrixCard.ShowMatrix(matrix, data);
                 SetTransferProgress(AndroidReports.MatrixSteps, AndroidReports.MatrixSteps);
                 status.Text = matrix.HasCompleteReports ? $"{choice.Name} · Tagesmatrix geöffnet" : "WebUntis hat Berichte nur teilweise geliefert.";
             }
@@ -814,10 +825,10 @@ internal sealed partial class MatrixPage : ContentPage
 
         await RunAsync(async (service, _, token) =>
         {
-            var rows = await service.PrepareAbsencesAsync(new Student(matrix.ClassId, matrix.ClassName),
+            var prepared = await service.PrepareAbsencesAsync(new Student(matrix.ClassId, matrix.ClassName),
                 new ReportRange(matrix.From, matrix.To), token);
             token.ThrowIfCancellationRequested();
-            if (rows != null) matrix.PreparedAbsences = rows;
+            if (prepared != null) matrix.PreparedAbsences = prepared.Rows;
         }, background: true, quiet: true);
         if (!ReferenceEquals(ActiveCard?.Matrix, matrix)) ScheduleAbsencePreload();
     }

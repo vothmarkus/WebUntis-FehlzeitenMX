@@ -63,44 +63,50 @@ internal sealed partial class MatrixPage
                 token.ThrowIfCancellationRequested();
                 var choice = pendingExcuses.Values.First().Class;
                 var batch = pendingExcuses.Values.Where(edit => edit.Class.Id == choice.Id).ToArray();
-                var days = new ReportRange(batch.Min(edit => edit.Day), batch.Max(edit => edit.Day));
                 var annual = schoolYear!.ThroughToday();
+                var affected = new ReportRange(batch.Min(edit => edit.Row.From), batch.Max(edit => edit.Row.To));
+                var withinYear = annual.Contains(affected.From) && annual.Contains(affected.To);
+                var days = withinYear ? affected : new ReportRange(batch.Min(edit => edit.Day), batch.Max(edit => edit.Day));
                 var daily = matrixCard.Matrix?.ClassId == choice.Id ? matrixCard.Matrix : null;
                 var reportRange = annual with { To = new[] { annual.To, days.To, daily?.To ?? annual.To }.Max() };
                 refreshStatus.Text = $"{choice.Name} · Entschuldigungen werden abgeglichen …";
                 var batchUnconfirmed = batch.Length;
                 try
                 {
-                    var rows = await absenceReader.PrepareAbsencesAsync(choice, days, token, requireFresh: true);
-                    if (batch.Any(edit => !Confirmed(edit, rows)))
+                    var prepared = await absenceReader.PrepareAbsencesAsync(choice, days, token, requireFresh: true);
+                    if (batch.Any(edit => !Confirmed(edit, prepared?.Rows)))
                     {
                         await Task.Delay(1200, token);
-                        rows = await absenceReader.PrepareAbsencesAsync(choice, days, token, requireFresh: true);
+                        prepared = await absenceReader.PrepareAbsencesAsync(choice, days, token, requireFresh: true);
                     }
                     var progress = new InlineProgress<string>(message => refreshStatus.Text = $"{choice.Name} · {message}");
-                    var data = await service.MatrixAsync(choice, reportRange, progress, token, allowSignIn: false,
-                        afterExcuse: true, reportProgress: (completed, total) =>
-                        {
-                            deckProgress = (double)completed / total;
-                            UpdateFooter();
-                        });
-                    var annualData = data with { Range = annual };
-                    var matrix = await Task.Run(annualData.Build, token);
-                    token.ThrowIfCancellationRequested();
-                    if (matrix.HasCompleteReports)
+                    if (withinYear && prepared?.Notes is { } notes && batch.All(edit => Confirmed(edit, prepared.Rows)) &&
+                        await RefreshEditedDaysAsync(service, choice, affected, notes, progress))
                     {
-                        var deckCard = deck.Entries.FirstOrDefault(entry => entry.Class.Id == choice.Id)?.Card;
-                        if (deckCard != null && !await RememberDeckMatrixAsync(service, choice, deckCard, matrix, annualData,
-                            token, prepareAbsences: false)) cacheFailed = true;
-                        if (matrixCard.Matrix is { } visible && visible.ClassId == choice.Id &&
-                            reportRange.Contains(visible.From) && reportRange.Contains(visible.To))
+                        batchUnconfirmed = 0;
+                    }
+                    else
+                    {
+                        var data = await service.MatrixAsync(choice, reportRange, progress, token, allowSignIn: false,
+                            afterExcuse: true, reportProgress: ReportProgress);
+                        var annualData = data with { Range = annual };
+                        var matrix = await Task.Run(annualData.Build, token);
+                        token.ThrowIfCancellationRequested();
+                        if (matrix.HasCompleteReports)
                         {
-                            var dailyData = data with { Range = new ReportRange(visible.From, visible.To) };
-                            var updated = dailyData.Range == annual ? matrix : await Task.Run(dailyData.Build, token);
-                            token.ThrowIfCancellationRequested();
-                            if (ReferenceEquals(matrixCard.Matrix, visible)) matrixCard.ShowMatrix(updated);
+                            var deckCard = deck.Entries.FirstOrDefault(entry => entry.Class.Id == choice.Id)?.Card;
+                            if (deckCard != null && !await RememberDeckMatrixAsync(service, choice, deckCard, matrix, annualData,
+                                token, prepareAbsences: false)) cacheFailed = true;
+                            if (matrixCard.Matrix is { } visible && visible.ClassId == choice.Id &&
+                                reportRange.Contains(visible.From) && reportRange.Contains(visible.To))
+                            {
+                                var dailyData = data with { Range = new ReportRange(visible.From, visible.To) };
+                                var updated = dailyData.Range == annual ? matrix : await Task.Run(dailyData.Build, token);
+                                token.ThrowIfCancellationRequested();
+                                if (ReferenceEquals(matrixCard.Matrix, visible)) matrixCard.ShowMatrix(updated, dailyData);
+                            }
+                            batchUnconfirmed = batch.Count(edit => !Confirmed(edit, prepared?.Rows));
                         }
-                        batchUnconfirmed = batch.Count(edit => !Confirmed(edit, rows));
                     }
                 }
                 catch (Exception error) when (error is InvalidOperationException or TimeoutException or IOException or
@@ -147,5 +153,40 @@ internal sealed partial class MatrixPage
 
         static bool Confirmed(PendingExcuse edit, AbsenceListEntry[]? rows) => edit.Status == Excuse.Unspecified ||
             rows != null && AbsenceActions.Confirms(rows, edit.Row, edit.Status);
+
+        void ReportProgress(int completed, int total)
+        {
+            deckProgress = (double)completed / total;
+            UpdateFooter();
+        }
+
+        async Task<bool> RefreshEditedDaysAsync(AndroidReports service, Student choice, ReportRange days,
+            AbsenceNote[] notes, IProgress<string> progress)
+        {
+            var targets = CardsForClass(choice.Id).Where(card => card.Matrix is not { } matrix ||
+                matrix.From <= days.To && matrix.To >= days.From)
+                .Select(card => (Card: card, Prior: card.Matrix, Data: card.Data)).ToArray();
+            if (targets.Length == 0 || targets.Any(target => target.Prior is not { HasCompleteReports: true } ||
+                target.Data is not { } snapshot || !snapshot.Range.Contains(days.From) || !snapshot.Range.Contains(days.To)))
+                return false;
+
+            var fresh = await service.MatrixAsync(choice, days, progress, token, allowSignIn: false,
+                afterExcuse: true, reportProgress: ReportProgress, includeTimetable: false, preparedNotes: notes);
+            var updates = await Task.Run(() => targets.Select(target =>
+            {
+                var data = target.Data!.WithRefreshedAttendance(fresh);
+                return (target.Card, target.Prior, Data: data, Matrix: data?.Build());
+            }).ToArray(), token);
+            token.ThrowIfCancellationRequested();
+            if (updates.Any(update => update.Matrix is not { HasCompleteReports: true })) return false;
+            foreach (var update in updates)
+            {
+                if (!ReferenceEquals(update.Card.Matrix, update.Prior)) continue;
+                if (ReferenceEquals(update.Card, matrixCard)) matrixCard.ShowMatrix(update.Matrix!, update.Data);
+                else if (!await RememberDeckMatrixAsync(service, choice, update.Card, update.Matrix!, update.Data!,
+                    token, prepareAbsences: false)) cacheFailed = true;
+            }
+            return true;
+        }
     }
 }

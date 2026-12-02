@@ -21,21 +21,21 @@ internal sealed partial class AndroidReports
         MatchingPreparedPage(matrix, day) is { } page && AbsenceActions.Person(matrix, student) is { } person
             ? AbsenceActions.ForDay(page.Rows, person, day) : null;
 
-    public async Task<AbsenceListEntry[]?> PrepareAbsencesAsync(Student choice, ReportRange range, CancellationToken token,
+    public async Task<PreparedAbsencePage?> PrepareAbsencesAsync(Student choice, ReportRange range, CancellationToken token,
         bool requireFresh = false)
     {
         var selection = new ReportSelection(choice.Id, range.From, range.To);
         await supplements.WaitAsync(token);
         try
         {
-            if (!requireFresh && PreparedPage is { } existing && existing.Selection == selection) return existing.Rows;
+            if (!requireFresh && PreparedPage is { } existing && existing.Selection == selection) return existing;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(10));
             OpenAbsenceList(requireFresh);
             preparedAbsences = null;
             var state = await WaitForAbsencesAsync(choice.Name, selection, deadline.Token, entireClass: true);
-            preparedAbsences = new PreparedAbsencePage(selection, state.EditableAbsences, view.NavigationRevision, DateTimeOffset.UtcNow);
-            return state.EditableAbsences;
+            return preparedAbsences = new PreparedAbsencePage(selection, state.EditableAbsences,
+                state.NotesReady ? state.AbsenceNotes : null, view.NavigationRevision, DateTimeOffset.UtcNow);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
         catch (WebUntisSignInRequiredException) when (!requireFresh) { return null; }
@@ -260,7 +260,7 @@ internal sealed partial class AndroidReports
             throw new InvalidOperationException("Die WebUntis-Abwesenheitsliste ist derzeit nicht erreichbar.");
     }
 
-    private sealed record PreparedAbsencePage(ReportSelection Selection, AbsenceListEntry[] Rows,
+    internal sealed record PreparedAbsencePage(ReportSelection Selection, AbsenceListEntry[] Rows, AbsenceNote[]? Notes,
         long NavigationRevision, DateTimeOffset LoadedAt);
     private sealed class AbsenceSchoolYearException()
         : InvalidOperationException("WebUntis hat das Schuljahr der Abwesenheitsliste nicht bestätigt.");

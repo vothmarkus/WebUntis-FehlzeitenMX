@@ -42,14 +42,16 @@ internal sealed class AndroidMatrixCache
             ? cached : null;
     }, token);
 
-    public Task<AttendanceMatrix?> ReadMatrixAsync(Student choice, ReportRange annual, CancellationToken token = default) => Run(() =>
+    public Task<(AttendanceMatrix Matrix, MatrixData Data)?> ReadMatrixAsync(Student choice, ReportRange annual,
+        CancellationToken token = default) => Run<(AttendanceMatrix, MatrixData)?>(() =>
     {
         var data = Read<MatrixData>(MatrixFile(choice.Id));
         if (data == null || data.ClassId != choice.Id || data.Range?.IsValid() != true || data.Range.From != annual.From ||
             data.Range.To > annual.To || data.FetchedAt == default || data.Students == null || data.Reports == null ||
             data.AbsenceNotes == null || data.SchoolPeriods == null) return null;
-        var matrix = (data with { ClassName = choice.Name }).Build();
-        return matrix.HasCompleteReports ? matrix : null;
+        data = data with { ClassName = choice.Name };
+        var matrix = data.Build();
+        return matrix.HasCompleteReports ? (matrix, data) : null;
     }, token);
 
     public Task SaveClassesAsync(CachedClasses data, CancellationToken token) =>
